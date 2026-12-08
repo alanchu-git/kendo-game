@@ -134,6 +134,8 @@ js/match.js         시합 진행, 판정, 구호, 점수판
 js/tournament.js    16강 대진, 다른 경기 결과
 js/screens.js       제목, 대진표, 선수 소개, 결과, 상장 화면
 js/main.js          시작, 게임 루프
+tools/sim.js        개발용 헤드리스 시험 (Node.js, 게임 실행에는 필요 없음)
+tools/serve.js      개발용 로컬 서버 (Node.js)
 ```
 
 ## 참고한 자료
