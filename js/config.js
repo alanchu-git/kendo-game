@@ -1,0 +1,150 @@
+'use strict';
+/*
+ * 검도 대전 — 게임 설정
+ * 숫자만 바꿔도 룰·난이도·속도를 조정할 수 있습니다. (시간 = 초, 거리 = m)
+ */
+
+const CONFIG = {
+  W: 1280,
+  H: 720,
+  STEP: 1 / 60,
+
+  // ── 시합 규칙 (대한검도회 '검도 경기·심판 규칙' 2023 기준) ──
+  MATCH_TIME: 300,        // 시합 시간 5분 (제6조). 연장은 시간 제한 없이 먼저 한 판 (제7조)
+  POINTS_TO_WIN: 2,       // 삼판승부 — 두 판을 먼저 따면 승리 (제7조)
+  HANSOKU_LIMIT: 2,       // 반칙 두 번이면 상대에게 한 판, 한 경기 동안 누적 (제20조)
+  COURT_HALF: 5.5,        // 경기장 11m × 11m — 중심에서 경계선까지 5.5m (제2조)
+  START_LINE: 1.4,        // 개시선 — 중심에서 1.4m, 길이 50cm (세칙 제1조 제1도)
+  START_X: 1.75,          // 개시선에 섰을 때 몸 중심 위치
+  WAKARE_TIME: 4,         // 이만큼 몸을 붙이고 있으면 '헤어져'
+  AIUCHI_WINDOW: 0.12,    // 이 시간 안에 둘 다 유효타면 동시 타격(무효)
+
+  // ── 몸 ──
+  BODY_MIN_DIST: 0.62,    // 몸끼리 이보다 가까워질 수 없음
+  BODY_DEPTH: 0.42,       // 옆으로 이만큼 비켜서 있으면 몸이 부딪히지 않음
+
+  // ── 발놀림 (m/s, m/s²) ──
+  MOVE: { fwd: 2.1, back: 2.0, side: 1.75, accel: 16, decel: 22 },
+
+  // ── 판정: 타격 점수(0~1) → 깃발을 드는 심판 수 ──
+  FLAG: { three: 0.80, two: 0.52, one: 0.30 },
+};
+
+/*
+ * 심판 구호 — 대한검도회 규칙 제37조 별표의 선고 용어
+ * 유효 타격은 부위 이름만 부릅니다 (예: '머리'). 무효 타격은 구호 없이 깃발을 앞 아래에서 좌우로 흔듭니다.
+ */
+const CALLS = {
+  start: '시작',
+  resume: '계속',
+  stop: '중지',
+  second: '두판째',       // 첫 한 판이 나온 뒤
+  decider: '승부',        // 서로 한 판씩일 때
+  win: '승',              // 승패가 정해졌을 때
+  encho: '연장 시작',
+  wakare: '헤어져',
+  hansoku: (n) => `반칙 ${n}번`,
+  cancel: '상쇄',         // 동시 반칙
+};
+
+/*
+ * 심판기 색 — 대한검도회 규칙은 홍기·백기(주심은 오른손 홍기, 왼손 백기 / 부심은 반대)입니다.
+ * 이 게임은 도복 색에 맞춰 청기·백기를 씁니다. 홍·백으로 바꾸려면 blue의 flag를 '#c8262a', flagName을 '홍'으로.
+ */
+const SIDE = {
+  white: { flag: '#f7f6f0', flagEdge: '#bdb9ad', flagName: '백' },
+  blue:  { flag: '#2b63cc', flagEdge: '#173f8a', flagName: '청' },
+};
+
+const TOURNAMENT_NAME = '제1회 청백 검도 선수권 대회';
+const ROUND_NAMES = ['16강', '8강', '4강', '결승'];
+
+/* 타격 부위 — mark는 득점 기록판 표시 (규칙 운영요령: ㉤ 머리, ㉦ 손목, ㉭ 허리, ㉥ 반칙) */
+const TARGETS = {
+  kote: { name: '손목', mark: 'ㅅ', key: 'J' },
+  men:  { name: '머리', mark: 'ㅁ', key: 'K' },
+  do:   { name: '허리', mark: 'ㅎ', key: 'L' },
+  hansoku: { name: '반칙', mark: 'ㅂ', key: '' },
+};
+
+/*
+ * 타격 기술 (시간 = 공격 시작부터 초)
+ *  startup  : 칼을 들어 올리는 시간 (이때 내 빈틈이 생김)
+ *  impact   : 칼이 닿는 순간
+ *  total    : 자세를 되찾기까지
+ *  lunge    : 기본 발구름 거리, adj: 거리를 자동으로 맞춰 주는 폭(±)
+ *  hiki     : 뒤로 빼면서 칠 때 이동 거리
+ *  ideal    : 맞는 순간 두 사람 몸 중심 사이 거리 — 죽도 앞쪽 1/3(타격부)이 정확히 닿는 거리
+ *  perfectTol / validTol : ideal에서 벗어나도 되는 범위
+ */
+const ATTACKS = {
+  kote: { startup: 0.10, impact: 0.18, total: 0.52, lungeStart: 0.05, lunge: 0.45, adj: 0.18, hiki: -0.40, ideal: 1.76, perfectTol: 0.09, validTol: 0.24, follow: 0.22 },
+  men:  { startup: 0.14, impact: 0.24, total: 0.62, lungeStart: 0.07, lunge: 0.75, adj: 0.22, hiki: -0.45, ideal: 1.40, perfectTol: 0.09, validTol: 0.24, follow: 0.38 },
+  do:   { startup: 0.17, impact: 0.29, total: 0.72, lungeStart: 0.09, lunge: 0.62, adj: 0.18, hiki: -0.40, ideal: 1.36, perfectTol: 0.09, validTol: 0.24, follow: 0.42 },
+};
+
+/*
+ * 빈틈 — 맞는 사람이 무엇을 하고 있었는지에 따라 각 부위가 얼마나 열려 있는지 (0~1)
+ *  idle: 중단 자세로 가만히 / fwd: 앞으로 들어오는 중 / back: 물러나는 중 / side: 옆걸음
+ *  su_*: 공격하려고 칼을 드는 중 / act_*: 치는 중 / recover: 친 뒤 회복 중
+ */
+const OPENNESS = {
+  idle:     { kote: 0.55, men: 0.53, do: 0.36 },
+  close:    { kote: 0.50, men: 0.50, do: 0.50 },
+  fwd:      { kote: 0.86, men: 0.84, do: 0.60 },
+  back:     { kote: 0.60, men: 0.62, do: 0.45 },
+  side:     { kote: 0.58, men: 0.60, do: 0.60 },
+  su_kote:  { kote: 0.60, men: 1.00, do: 0.75 },
+  su_men:   { kote: 1.00, men: 0.72, do: 1.00 },
+  su_do:    { kote: 0.92, men: 1.00, do: 0.50 },
+  act_kote: { kote: 0.60, men: 0.95, do: 0.75 },
+  act_men:  { kote: 0.85, men: 0.75, do: 0.95 },
+  act_do:   { kote: 0.85, men: 0.95, do: 0.55 },
+  recover:  { kote: 0.88, men: 0.92, do: 0.88 },
+  stun:     { kote: 0.90, men: 0.95, do: 0.90 },
+  // 막기(NPC만): 막은 부위는 0(막힘), 대신 다른 부위가 열림
+  guard_men:  { kote: 0.80, men: 0.00, do: 1.00 },
+  guard_kote: { kote: 0.00, men: 0.88, do: 0.70 },
+  guard_do:   { kote: 0.80, men: 0.92, do: 0.00 },
+};
+
+/* NPC 난이도 — 16강, 8강, 4강, 결승 */
+const AI_LEVELS = [
+  { reaction: 0.42, aggression: 0.50, precision: 0.32, dodge: 0.10, punish: 0.30, debana: 0.10, feint: 0.00, hiki: 0.05, speed: 0.90, hover: 2.80 },
+  { reaction: 0.32, aggression: 0.65, precision: 0.20, dodge: 0.22, punish: 0.50, debana: 0.25, feint: 0.15, hiki: 0.15, speed: 0.96, hover: 2.75 },
+  { reaction: 0.25, aggression: 0.80, precision: 0.12, dodge: 0.35, punish: 0.70, debana: 0.45, feint: 0.30, hiki: 0.30, speed: 1.00, hover: 2.72 },
+  { reaction: 0.19, aggression: 0.95, precision: 0.06, dodge: 0.45, punish: 0.85, debana: 0.65, feint: 0.45, hiki: 0.45, speed: 1.04, hover: 2.70 },
+];
+
+/* NPC 특기 */
+const AI_STYLES = {
+  '머리':     { waza: { men: 0.62, kote: 0.28, do: 0.10 }, aggr: 1.10, debana: 1.00, punish: 1.00, dodge: 1.00 },
+  '손목':     { waza: { men: 0.30, kote: 0.60, do: 0.10 }, aggr: 1.00, debana: 1.20, punish: 1.00, dodge: 1.00 },
+  '허리':     { waza: { men: 0.35, kote: 0.20, do: 0.45 }, aggr: 0.90, debana: 1.10, punish: 1.10, dodge: 1.10 },
+  '받아치기': { waza: { men: 0.45, kote: 0.35, do: 0.20 }, aggr: 0.70, debana: 1.35, punish: 1.30, dodge: 1.25 },
+};
+
+/* 색 */
+const COLORS = {
+  white: { name: '백', dogi: '#f3f0e8', shade: '#d6d0c3', dark: '#b8b0a1', pleat: '#bdb4a4', ribbon: '#fbfbf6', ribbonShade: '#d3d3cb', chip: '#f6f4ee' },
+  blue:  { name: '청', dogi: '#2f58a6', shade: '#25488c', dark: '#1b3772', pleat: '#1a3670', ribbon: '#2a6be0', ribbonShade: '#1c4fae', chip: '#2a62c9' },
+  bogu: '#1b2236', boguDark: '#121828', boguLight: '#2c3757', stitch: '#56648f',
+  leather: '#6e3f27', leatherLight: '#8d5838',
+  skin: '#e2b896', skinShade: '#b98d6c',
+  metal: '#d3d7de', metalDark: '#7c828e',
+  bamboo: '#e6d39a', bambooShade: '#c4ad6f', tsuka: '#f1ece0', tsuba: '#201a16',
+  ink: '#1a1410', red: '#b3261e', paper: '#efe6d2',
+};
+
+/* 호구 모양 (몸통 옻칠 색·면끈 색) */
+const LOOKS = {
+  player: { doTop: '#2b2b2e', doMid: '#0d0d0f', himo: '#6a4fa3' },
+  options: [
+    { doTop: '#5a241c', doMid: '#2b0e0a', himo: '#6a4fa3' },
+    { doTop: '#2b2b2e', doMid: '#0d0d0f', himo: '#b23a3a' },
+    { doTop: '#24382c', doMid: '#0e1a13', himo: '#e8e4da' },
+    { doTop: '#3c2a1a', doMid: '#1a1009', himo: '#2c3f8f' },
+    { doTop: '#2b2b2e', doMid: '#0d0d0f', himo: '#e8e4da' },
+    { doTop: '#4a1f30', doMid: '#220b15', himo: '#6a4fa3' },
+  ],
+};

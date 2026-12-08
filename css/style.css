@@ -1,0 +1,56 @@
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #120c08;
+}
+
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: Gungsuh, '궁서', GungSeo, '궁서체', 'Song Myung', serif;
+  color: #efe6d2;
+}
+
+#stage {
+  position: relative;
+  box-shadow: 0 0 40px rgba(0, 0, 0, 0.6);
+}
+
+#game {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+#name-input {
+  position: absolute;
+  display: none;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: none;
+  border-bottom: 2px solid #1a1410;
+  border-radius: 4px 4px 0 0;
+  background: rgba(255, 250, 240, 0.55);
+  color: #1a1410;
+  font-family: inherit;
+  font-weight: bold;
+  text-align: center;
+  outline: none;
+}
+
+#name-input:focus {
+  background: rgba(255, 250, 240, 0.9);
+  border-bottom-color: #b3261e;
+}
+
+#name-input::placeholder {
+  color: rgba(26, 20, 16, 0.4);
+  font-weight: normal;
+}
+
+noscript {
+  font-size: 20px;
+}

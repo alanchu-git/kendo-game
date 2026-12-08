@@ -1,0 +1,71 @@
+'use strict';
+/*
+ * 시작 — 화면 크기 맞춤, 고정 간격(1/60초) 게임 루프, 마우스, 시험용 주소 옵션
+ *  ?auto=1   플레이어도 NPC가 조종 (전체 흐름 자동 시험)
+ *  ?speed=4  게임 속도 배수 (시험용)
+ *  ?debug    판정 수치 표시
+ */
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const holder = document.getElementById('stage');
+  const speed = clamp(parseFloat(URL_PARAMS.get('speed')) || 1, 0.25, 8);
+
+  function resize() {
+    const s = Math.min(window.innerWidth / CONFIG.W, window.innerHeight / CONFIG.H);
+    const cw = Math.max(320, Math.floor(CONFIG.W * s));
+    const ch = Math.max(180, Math.floor(CONFIG.H * s));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(cw * dpr);
+    canvas.height = Math.round(ch * dpr);
+    holder.style.width = cw + 'px';
+    holder.style.height = ch + 'px';
+    View.scale = cw / CONFIG.W;
+    NameBox.layout();
+  }
+  addEventListener('resize', resize);
+  resize();
+
+  const toLogical = (e) => {
+    const r = canvas.getBoundingClientRect();
+    return { x: ((e.clientX - r.left) / r.width) * CONFIG.W, y: ((e.clientY - r.top) / r.height) * CONFIG.H };
+  };
+  canvas.addEventListener('pointermove', (e) => {
+    const p = toLogical(e);
+    Game.mouse.x = p.x;
+    Game.mouse.y = p.y;
+  });
+  canvas.addEventListener('pointerdown', (e) => {
+    const p = toLogical(e);
+    Game.click(p.x, p.y);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && Game.scene === MatchScene) MatchScene.pause();
+  });
+
+  NameBox.init();
+  Game.go(TitleScene);
+
+  let last = performance.now(), acc = 0;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    const real = Math.min(0.25, (now - last) / 1000);
+    last = now;
+    acc += real * speed;
+    const maxSteps = Math.ceil(8 * speed);
+    let steps = 0;
+    while (acc >= CONFIG.STEP && steps < maxSteps) {
+      Game.update(CONFIG.STEP);
+      Input.endStep();
+      acc -= CONFIG.STEP;
+      steps++;
+    }
+    if (steps >= maxSteps) acc = 0;
+    ctx.setTransform(canvas.width / CONFIG.W, 0, 0, canvas.height / CONFIG.H, 0, 0);
+    Game.draw(ctx);
+  }
+  requestAnimationFrame(frame);
+
+  // 시험·디버그용
+  window.KG = { Game, Input, Sound, get match() { return Game.scene && Game.scene.match; } };
+})();

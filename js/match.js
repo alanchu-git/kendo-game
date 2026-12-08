@@ -1,0 +1,854 @@
+'use strict';
+/*
+ * 시합 — 진행(례·존거·시작·중지·두판째·승부·승·연장), 타격 판정, 장외·반칙·상쇄, 헤어져, 연출, 화면 표시
+ * 시간 규칙: 경기 시간은 '시작/계속/두판째/승부' 뒤 싸우는 동안에만 흐르고, '중지'·득점 뒤에는 멈춥니다.
+ */
+
+class Match {
+  constructor(o) {
+    this.o = o;
+    this.round = o.round || 0;
+    this.left = new Fighter(o.left);
+    this.right = new Fighter(o.right);
+    this.left.aff = o.left.aff || '';
+    this.right.aff = o.right.aff || '';
+    this.left.facing = 1;
+    this.right.facing = -1;
+    this.fighters = [this.left, this.right];
+    this.player = this.fighters.find((f) => f.isPlayer) || null;
+    this.ai = new Map();
+    for (const [f, spec] of [[this.left, o.left], [this.right, o.right]]) {
+      if (!f.isPlayer || o.auto) this.ai.set(f, new AIController(f, spec.level == null ? 2 : spec.level, spec.style));
+    }
+    this.cam = new Camera();
+    this.refs = new Referees();
+    this.time = 0;        // 실제 흐른 시간 (진행 일정용)
+    this.gtime = 0;       // 경기 속 시간 (느린 화면·멈춤 반영)
+    this.clock = CONFIG.MATCH_TIME;
+    this.encho = false;
+    this.enchoTime = 0;
+    this.phase = 'intro'; // intro | fight | point | stop | end
+    this.events = [];
+    this.walks = [];
+    this.callShow = null;
+    this.texts = [];
+    this.inks = [];
+    this.slashes = [];
+    this.flash = 0;
+    this.hitstop = 0;
+    this.slow = 0;
+    this.pending = null;
+    this.outPending = null;
+    this.paused = false;
+    this.done = false;
+    this.winner = null;
+    this.lastJudge = null;
+    this.markerT = 0;
+    this.introCard = 0;
+    this.helpT = 0;
+    this.held = { kote: false, men: false, do: false };
+    this.startIntro();
+  }
+
+  other(f) { return f === this.left ? this.right : this.left; }
+  sideOf(f) { return f === this.left ? 'L' : 'R'; }
+  totalPoints() { return this.left.points.length + this.right.points.length; }
+
+  // ── 진행 도구 ──
+  after(t, fn) { this.events.push({ at: this.time + t, fn }); }
+  seq(list) {
+    let acc = 0;
+    for (const [dt, fn] of list) { acc += dt; this.after(acc, fn); }
+  }
+  clearEvents() { this.events.length = 0; }
+  runEvents() {
+    for (let n = 0; n < 16; n++) {
+      let idx = -1;
+      for (let i = 0; i < this.events.length; i++) {
+        const e = this.events[i];
+        if (e.at <= this.time && (idx < 0 || e.at < this.events[idx].at)) idx = i;
+      }
+      if (idx < 0) return;
+      this.events.splice(idx, 1)[0].fn();
+    }
+  }
+  say(text, o = {}) { this.callShow = { text, t: 0, dur: o.dur || 1.4, side: o.side || null, big: !!o.big }; }
+  posture(name) { for (const f of this.fighters) f.setScripted(true, name); }
+  walkTo(xAbs, z, dur) {
+    this.walks = this.fighters.map((f) => ({ f, x0: f.x, z0: f.z, x1: (f === this.left ? -1 : 1) * xAbs, z1: z, t: 0, dur }));
+  }
+  walkApart(mid, half, dur) {
+    this.walks = this.fighters.map((f) => ({ f, x0: f.x, z0: f.z, x1: mid + (f === this.left ? -half : half), z1: f.z, t: 0, dur }));
+  }
+  updateWalks(dt) {
+    if (!this.walks.length) return;
+    for (const w of this.walks) {
+      w.t += dt;
+      const k = easeInOut(clamp(w.t / w.dur, 0, 1));
+      const nx = lerp(w.x0, w.x1, k), nz = lerp(w.z0, w.z1, k);
+      w.f.vx = (nx - w.f.x) / dt;
+      w.f.vz = (nz - w.f.z) / dt;
+      w.f.x = nx;
+      w.f.z = nz;
+    }
+    this.walks = this.walks.filter((w) => {
+      if (w.t < w.dur) return true;
+      w.f.vx = 0;
+      w.f.vz = 0;
+      return false;
+    });
+  }
+  backToLines(dur, then) {
+    this.posture('chudan');
+    this.walkTo(CONFIG.START_X, 0, dur);
+    this.after(dur + 0.35, then);
+  }
+
+  // ── 시합 순서 ──
+  startIntro() {
+    const bowX = CONFIG.START_X + 1.9;   // 개시선에서 세 걸음 뒤 례 하는 자리
+    this.left.place(-bowX, 0, 1);
+    this.right.place(bowX, 0, -1);
+    for (const f of this.fighters) {
+      f.setScripted(true, 'sageto');
+      f.pose = mkPose(POSES.sageto);
+    }
+    this.phase = 'intro';
+    this.introCard = 3.4;
+    this.cam.follow(0, this.left, this.right, true);
+    this.refs.follow(this, true);
+    this.refs.lower();
+    Sound.play('match');
+    this.seq([
+      [1.1, () => this.posture('bow')],                    // 서로 례
+      [1.0, () => this.posture('sageto')],
+      [0.5, () => this.walkTo(CONFIG.START_X, 0, 1.5)],    // 세 걸음 나아가며
+      [1.0, () => this.posture('chudan')],                 // 칼을 뽑아
+      [0.7, () => this.posture('sonkyo')],                 // 존거
+      [1.3, () => this.begin(CALLS.start)],
+    ]);
+  }
+
+  skipIntro() {
+    this.clearEvents();
+    this.walks.length = 0;
+    this.left.place(-CONFIG.START_X, 0, 1);
+    this.right.place(CONFIG.START_X, 0, -1);
+    for (const f of this.fighters) f.pose = mkPose(POSES.chudan);
+    this.introCard = 0;
+    this.begin(CALLS.start);
+  }
+
+  begin(text) {
+    this.clearEvents();
+    this.walks.length = 0;
+    for (const f of this.fighters) {
+      f.setScripted(false);
+      f.closeT = 0;
+      f.guard = null;
+    }
+    for (const ai of this.ai.values()) ai.reset();
+    this.refs.lower();
+    this.phase = 'fight';
+    this.say(text, { dur: 1.1 });
+    if (text === CALLS.start) {
+      Sound.fx.hyoshigi();
+      this.markerT = 3.5;
+    } else Sound.fx.ka(undefined, 0.8);
+  }
+
+  halt(text = CALLS.stop) {
+    this.phase = 'stop';
+    this.clearEvents();
+    this.pending = null;
+    this.outPending = null;
+    this.walks.length = 0;
+    for (const f of this.fighters) {
+      f.setScripted(true, 'chudan');
+      f.closeT = 0;
+      f.buffer = null;
+    }
+    this.refs.stop();
+    this.say(text, { dur: 1.2 });
+    Sound.fx.ka(undefined, 0.9);
+  }
+
+  // ── 타격 판정 ──
+  judge(att, def) {
+    const a = att.attack, type = a.type;
+    const dist = (def.x - att.x) * att.facing;
+    const err = dist - ATTACKS[type].ideal;
+    const dz = Math.abs(def.z - att.z);
+    const key = def.openKey();
+    const open = (OPENNESS[key] || OPENNESS.idle)[type];
+    let contact = contactOf(type, err, dz);
+    const ds = distScore(type, err);
+    const al = dz <= 0.12 ? 1 : dz <= 0.32 ? lerp(1, 0.35, (dz - 0.12) / 0.2) : lerp(0.35, 0.15, clamp((dz - 0.32) / 0.08, 0, 1));
+    if (contact === 'hit' && open === 0) contact = 'deflect';                                     // 막혔다
+    else if (contact === 'hit' && key === 'idle' && type !== 'do' && ds * al < 0.72) contact = 'deflect'; // 겨눈 칼끝에 걸림
+    let q = 0;
+    if (contact === 'hit' || contact === 'graze' || contact === 'jam') q = ds * al * open;
+    q = clamp(q + (Math.random() - 0.5) * 0.06, 0, 1);   // 심판마다 조금씩 다른 눈
+    const F = CONFIG.FLAG;
+    const scored = contact === 'hit' || contact === 'graze';
+    const flags = scored ? (q >= F.three ? 3 : q >= F.two ? 2 : q >= F.one ? 1 : 0) : 0;
+    return { type, contact, q, flags, dist, err, dz, ds, al, open, key, back: a.back };
+  }
+
+  onImpact(att, def) {
+    const J = this.judge(att, def);
+    const a = att.attack;
+    a.result = J;
+    this.lastJudge = J;
+    this.kiai(att, TARGETS[J.type].name + '!');
+    if (!a.back) Sound.fx.stomp(undefined, 0.8);
+    const hp = def.targetPoint(J.type);
+    if (J.contact === 'hit') {
+      Sound.fx.hit(undefined, 0.55 + J.q * 0.6);
+      this.splash(hp, J.flags >= 2 ? 4 : 7, false);
+    } else if (J.contact === 'graze' || J.contact === 'jam') {
+      Sound.fx.tap();
+    } else if (J.contact === 'whiff') {
+      a.extra = 0.1;   // 헛친 칼 — 몸이 앞으로 쏠려 자세를 되찾는 데 오래 걸림
+    } else if (J.contact === 'deflect') {
+      Sound.fx.clash();
+      a.deflected = true;
+      a.extra = 0.14;
+      this.splash(hp, 5, false, true);
+    }
+    if (att === this.player || DEBUG) this.feedback(att, J);
+    if (this.phase !== 'fight') return;
+    if (J.flags >= 2) this.queuePoint(att, def, J);
+    else if (J.flags === 1) this.refs.one(this.sideOf(att));
+  }
+
+  queuePoint(att, def, J) {
+    const p = this.pending;
+    if (p) {
+      // 상대도 거의 같은 순간 유효타 → 동시 타격, 둘 다 무효
+      if (p.att === def && this.gtime - p.at <= CONFIG.AIUCHI_WINDOW) {
+        this.pending = null;
+        this.refs.invalid();
+        Sound.fx.clash();
+        for (const f of this.fighters) this.note(f, '동시 타격 — 무효', false);
+      }
+      return;
+    }
+    this.pending = { att, def, J, at: this.gtime };
+  }
+
+  updatePending() {
+    if (!this.pending || this.gtime - this.pending.at <= CONFIG.AIUCHI_WINDOW) return;
+    const p = this.pending;
+    this.pending = null;
+    if (this.phase === 'fight') this.awardPoint(p.att, p.def, p.J);
+  }
+
+  awardPoint(att, def, J) {
+    this.phase = 'point';
+    this.clearEvents();
+    this.outPending = null;   // 장외와 같은 순간의 유효타는 인정 (제11조 2호)
+    att.points.push(J.type);
+    for (const f of this.fighters) f.buffer = null;
+    def.stun(J.type);
+    this.hitstop = 0.12;
+    this.slow = 0.75;
+    this.flash = 0.16;
+    this.cam.punch(1.2);
+    this.slashAt(def.targetPoint(J.type), att.facing);
+    Sound.duck(0.2, 2.2);
+    Sound.fx.taiko(undefined, 0.9, 1);
+    Sound.fx.applause(undefined, 0.32, 2.2);
+    this.refs.raise(this.sideOf(att), J.flags);
+    this.say(TARGETS[J.type].name, { dur: 1.9, side: att, big: true });
+    this.afterPoint(att, 1.9);
+  }
+
+  afterPoint(scorer, wait) {
+    const won = scorer.points.length >= CONFIG.POINTS_TO_WIN || this.encho;
+    this.after(wait, () => {
+      this.refs.lower();
+      this.backToLines(1.1, () => {
+        if (won) this.finish(scorer);
+        else this.begin(this.totalPoints() === 1 ? CALLS.second : CALLS.decider);
+      });
+    });
+  }
+
+  // ── 장외·반칙 ──
+  isOut(f) {
+    const C = CONFIG.COURT_HALF;
+    for (const off of [f.pose.front, f.pose.back]) {
+      const x = f.x + off * f.facing;
+      if (x - 0.12 > C || x + 0.12 < -C) return true;   // 한 발이 선 밖으로 완전히 나감
+    }
+    return Math.abs(f.z) - 0.06 > C;
+  }
+
+  checkOut(dt) {
+    const outs = this.fighters.filter((f) => this.isOut(f));
+    const op = this.outPending;
+    if (op) {
+      for (const f of outs) if (!op.who.includes(f) && op.t > 0.1) op.who.push(f);   // 거의 동시에 나감
+      op.t -= dt;
+      if (op.t <= 0) {
+        this.outPending = null;
+        this.foul(op.who);
+      }
+      return;
+    }
+    if (outs.length) this.outPending = { who: outs.slice(), t: 0.15 };
+  }
+
+  foul(offenders) {
+    this.halt();
+    const limit = CONFIG.HANSOKU_LIMIT;
+    let delay = 1.1;
+    for (const f of offenders) {
+      this.after(delay, () => {
+        f.hansoku++;
+        this.refs.point(this.sideOf(f));
+        this.say(CALLS.hansoku(f.hansoku), { dur: 1.3, side: f });
+        Sound.fx.ka();
+        if (f === this.player) this.note(f, '장외 — 반칙', false);
+      });
+      delay += 1.4;
+    }
+    this.after(delay, () => {
+      this.refs.lower();
+      const over = offenders.filter((f) => f.hansoku >= limit);
+      if (over.length === 2) {            // 둘이 동시에 두 번째 반칙 — 상쇄
+        for (const f of over) f.hansoku -= limit;
+        this.refs.invalid();
+        this.say(CALLS.cancel, { dur: 1.3 });
+        this.after(1.4, () => this.backToLines(0.9, () => this.begin(CALLS.resume)));
+      } else if (over.length === 1) {     // 반칙 두 번 — 상대에게 한 판
+        const f = over[0];
+        f.hansoku -= limit;
+        const g = this.other(f);
+        this.phase = 'point';
+        g.points.push('hansoku');
+        this.refs.raise(this.sideOf(g), 1, true);
+        Sound.fx.taiko(undefined, 0.8, 1);
+        this.afterPoint(g, 1.5);
+      } else {
+        this.backToLines(0.9, () => this.begin(CALLS.resume));
+      }
+    });
+  }
+
+  // ── 헤어져 (코등이 싸움이 길어짐) ──
+  checkWakare(dt) {
+    const L = this.left, R = this.right;
+    const close = R.x - L.x < 1.05 && Math.abs(R.z - L.z) < CONFIG.BODY_DEPTH;
+    if (!close || L.state === 'attack' || R.state === 'attack') {
+      L.closeT = 0;
+      R.closeT = 0;
+      return;
+    }
+    L.closeT += dt;
+    R.closeT += dt;
+    if (L.closeT >= CONFIG.WAKARE_TIME) this.wakare();
+  }
+
+  wakare() {
+    this.halt(CALLS.wakare);
+    this.refs.wakare();
+    const C = CONFIG.COURT_HALF;
+    const mid = clamp((this.left.x + this.right.x) / 2, -C + 1.8, C - 1.8);
+    this.after(0.5, () => this.walkApart(mid, 1.3, 0.8));
+    this.after(1.7, () => this.begin(CALLS.resume));
+  }
+
+  // ── 시간 ──
+  updateClock(dt) {
+    if (this.encho) { this.enchoTime += dt; return; }
+    this.clock -= dt;
+    if (this.clock <= 0) {
+      this.clock = 0;
+      if (!this.pending) this.timeUp();   // 마지막 순간의 유효타는 먼저 판정
+    }
+  }
+
+  timeUp() {
+    this.halt();
+    Sound.fx.bell(undefined, 392, 1.6, 0.28);
+    const a = this.left.points.length, b = this.right.points.length;
+    this.after(1.3, () => {
+      this.refs.lower();
+      if (a !== b) {
+        const w = a > b ? this.left : this.right;
+        this.backToLines(1.0, () => this.finish(w));
+      } else {
+        this.backToLines(1.0, () => {   // 비기면 연장 — 시간 제한 없이 먼저 한 판 (제7조)
+          this.encho = true;
+          this.begin(CALLS.encho);
+        });
+      }
+    });
+  }
+
+  finish(winner) {
+    this.phase = 'end';
+    this.endAt = this.time;
+    this.winner = winner;
+    this.clearEvents();
+    this.refs.win(this.sideOf(winner));
+    this.say(CALLS.win, { dur: 2.0, side: winner, big: true });
+    Sound.fx.hyoshigi();
+    if (this.player) Sound.jingle(winner === this.player ? 'win' : 'lose');
+    this.seq([
+      [1.8, () => { this.refs.lower(); this.posture('sonkyo'); }],
+      [1.1, () => this.posture('sageto')],
+      [0.5, () => this.walkTo(CONFIG.START_X + 1.9, 0, 1.3)],
+      [1.5, () => this.posture('bow')],
+      [1.1, () => this.end()],
+    ]);
+  }
+
+  end() {
+    if (this.done) return;
+    this.done = true;
+    this.clearEvents();
+    if (this.o.onEnd) this.o.onEnd(this.summary());
+  }
+
+  forfeit() {
+    if (this.done) return;
+    this.winner = this.player ? this.other(this.player) : this.right;
+    this.forfeited = true;
+    this.end();
+  }
+
+  summary() {
+    const p = this.player || this.left, o = this.other(p);
+    return {
+      winner: this.winner,
+      playerWon: this.winner === p,
+      forfeited: !!this.forfeited,
+      playerPoints: p.points.slice(),
+      oppPoints: o.points.slice(),
+      encho: this.encho,
+    };
+  }
+
+  // ── 한 프레임 ──
+  update(dt) {
+    if (this.paused) return;
+    this.time += dt;
+    const skip = Input.any('Enter', 'Space', 'KeyJ', 'KeyK', 'KeyL');
+    if (skip && this.phase === 'intro' && this.time > 0.3) {
+      for (const k of ['Enter', 'Space', 'KeyJ', 'KeyK', 'KeyL']) Input.consume(k);
+      this.skipIntro();
+    } else if (skip && this.phase === 'end' && this.time - this.endAt > 1.2) {
+      this.end();
+      return;
+    }
+    this.runEvents();
+    if (this.done) return;
+
+    let sdt = dt;
+    if (this.hitstop > 0) { this.hitstop -= dt; sdt = 0; }
+    else if (this.slow > 0) { this.slow -= dt; sdt = dt * 0.35; }
+    this.gtime += sdt;
+
+    const fight = this.phase === 'fight';
+    if (this.player && !this.ai.has(this.player)) {
+      const pin = Input.player();
+      if (sdt === 0) {
+        for (const k of ['kote', 'men', 'do']) if (pin[k]) this.held[k] = true;
+        this.player.input = emptyInput();
+      } else {
+        for (const k of ['kote', 'men', 'do']) { pin[k] = pin[k] || this.held[k]; this.held[k] = false; }
+        this.player.input = fight ? pin : emptyInput();
+      }
+    }
+    for (const [f, ai] of this.ai) {
+      if (fight && sdt > 0) ai.update(sdt, this.other(f), this);
+      else if (!fight) f.input = emptyInput();
+    }
+
+    if (sdt > 0) {
+      this.updateWalks(sdt);
+      this.left.update(sdt, this.right, this);
+      this.right.update(sdt, this.left, this);
+      this.resolveBodies();
+      if (this.phase === 'fight') this.updateClock(sdt);
+      if (this.phase === 'fight') this.checkOut(sdt);
+      if (this.phase === 'fight') this.checkWakare(sdt);
+      this.updatePending();
+    }
+    this.cam.follow(dt, this.left, this.right, false);
+    this.refs.follow(this, false);
+    this.refs.update(dt);
+    this.updateFx(dt);
+  }
+
+  resolveBodies() {
+    const L = this.left, R = this.right;
+    const dz = Math.abs(R.z - L.z);
+    const minD = dz < CONFIG.BODY_DEPTH ? CONFIG.BODY_MIN_DIST
+      : lerp(CONFIG.BODY_MIN_DIST, 0.25, clamp((dz - CONFIG.BODY_DEPTH) / 0.3, 0, 1));
+    const gap = R.x - L.x;
+    if (gap < minD) {
+      const push = (minD - gap) / 2;
+      L.x -= push;
+      R.x += push;
+    }
+    const lim = CONFIG.COURT_HALF + 1.5;
+    for (const f of this.fighters) {
+      f.x = clamp(f.x, -lim, lim);
+      f.z = clamp(f.z, -lim + 0.5, lim - 0.5);
+    }
+  }
+
+  // ── 연출 ──
+  kiai(f, text) {
+    this.texts.push({ kind: 'kiai', text, x: f.x + f.facing * 0.1, y: 2.0, z: f.z, t: 0, dur: 0.75 });
+  }
+  note(f, text, good) {
+    this.texts = this.texts.filter((t) => !(t.kind === 'note' && t.f === f));
+    this.texts.push({ kind: 'note', f, text, good, x: f.x, y: 2.42, z: f.z, t: 0, dur: 1.4 });
+  }
+  feedback(f, J) {
+    let text, good = false;
+    switch (J.contact) {
+      case 'whiff': text = J.dz > 0.4 ? '옆으로 빗나감' : '거리가 멀다'; break;
+      case 'jam': text = '너무 가깝다'; break;
+      case 'graze': text = '칼끝만 스침'; break;
+      case 'deflect': text = J.open === 0 ? '막혔다' : '겨눈 칼에 걸림'; break;
+      default:
+        if (J.flags >= 3) { text = '완벽!'; good = true; }
+        else if (J.flags === 2) { text = '유효'; good = true; }
+        else if (J.al < 0.8) text = '옆으로 어긋남';
+        else if (J.ds < 0.9) text = J.err > 0 ? '조금 멀다' : '조금 가깝다';
+        else text = '빈틈이 없었다';
+    }
+    this.note(f, text, good);
+  }
+  splash(p, n, red, spark) {
+    for (let i = 0; i < n; i++) {
+      this.inks.push({
+        x: p.x, y: p.y, z: p.z + 0.05, vx: rand(-1.6, 1.6), vy: rand(-0.3, 2.2),
+        r: rand(0.012, spark ? 0.02 : 0.045), t: 0, dur: rand(0.35, 0.75), red: red || chance(0.2), spark,
+      });
+    }
+  }
+  slashAt(p, facing) {
+    this.slashes.push({ x: p.x, y: p.y, z: p.z + 0.1, t: 0, dur: 0.95, ang: facing > 0 ? -0.42 : 0.42, seed: randInt(1, 9999) });
+    this.splash(p, 18, false);
+  }
+  updateFx(dt) {
+    if (this.callShow) {
+      this.callShow.t += dt;
+      if (this.callShow.t >= this.callShow.dur) this.callShow = null;
+    }
+    for (const t of this.texts) t.t += dt;
+    this.texts = this.texts.filter((t) => t.t < t.dur);
+    for (const p of this.inks) {
+      p.t += dt;
+      p.vy -= 7 * dt;
+      p.x += p.vx * dt;
+      p.y = Math.max(0.01, p.y + p.vy * dt);
+    }
+    this.inks = this.inks.filter((p) => p.t < p.dur);
+    for (const s of this.slashes) s.t += dt;
+    this.slashes = this.slashes.filter((s) => s.t < s.dur);
+    this.flash = Math.max(0, this.flash - dt);
+    this.markerT = Math.max(0, this.markerT - dt);
+    this.introCard = Math.max(0, this.introCard - dt);
+    if (this.phase === 'fight') this.helpT += dt;
+  }
+
+  // ── 그리기 ──
+  draw(ctx) {
+    const cam = this.cam;
+    Stage.draw(ctx, cam);
+    const items = [];
+    this.refs.draw(ctx, cam, this.left.color, this.right.color, items);
+    for (const f of this.fighters) items.push({ z: f.z, draw: () => drawFighter(ctx, cam, f) });
+    items.sort((a, b) => a.z - b.z);
+    for (const it of items) it.draw();
+    for (const f of this.fighters) drawTrail(ctx, cam, f);
+    this.drawInks(ctx);
+    this.drawTexts(ctx);
+    this.drawMarker(ctx);
+    Stage.vignette(ctx);
+    if (this.flash > 0) {
+      ctx.fillStyle = `rgba(255,252,240,${this.flash * 2.2})`;
+      ctx.fillRect(0, 0, CONFIG.W, CONFIG.H);
+    }
+    this.drawScoreboard(ctx);
+    this.drawGauge(ctx);
+    this.drawHelp(ctx);
+    this.drawIntroCard(ctx);
+    this.drawCall(ctx);
+    if (DEBUG) this.drawDebug(ctx);
+    if (this.paused) this.drawPause(ctx);
+  }
+
+  drawInks(ctx) {
+    for (const s of this.slashes) {
+      const p = this.cam.project(s.x, s.y, s.z);
+      const k = s.t / s.dur;
+      const grow = easeOut(clamp(s.t / 0.09, 0, 1));
+      const alpha = k < 0.5 ? 0.85 : 0.85 * (1 - (k - 0.5) / 0.5);
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(s.ang);
+      ctx.scale(Math.max(0.02, grow), 1);
+      inkSwipe(ctx, 0, 0, Math.round(2.3 * p.s), Math.round(0.2 * p.s), '#15100c', s.seed, alpha);
+      ctx.restore();
+    }
+    for (const d of this.inks) {
+      const p = this.cam.project(d.x, d.y, d.z);
+      const a = 1 - d.t / d.dur;
+      ctx.fillStyle = d.spark ? `rgba(255,246,220,${a})` : d.red ? `rgba(150,24,16,${a})` : `rgba(20,14,10,${a})`;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, Math.max(1, d.r * p.s), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  drawTexts(ctx) {
+    for (const t of this.texts) {
+      const p = this.cam.project(t.x, t.y + t.t * 0.35, t.z);
+      const a = t.t < 0.08 ? t.t / 0.08 : 1 - clamp((t.t - t.dur * 0.6) / (t.dur * 0.4), 0, 1);
+      const y = Math.max(132, p.y);
+      if (t.kind === 'kiai') {
+        brushText(ctx, t.text, p.x, y, clamp(32 * p.s / 160, 22, 44), { color: '#fffaf0', stroke: '#1a1410', strokeWidth: 6, alpha: a });
+      } else {
+        brushText(ctx, t.text, p.x, Math.max(158, p.y), 21, { color: '#fffaf0', stroke: t.good ? '#245c2a' : '#7a2418', strokeWidth: 6, alpha: a });
+      }
+    }
+  }
+
+  drawMarker(ctx) {
+    const p = this.player;
+    if (!p || (this.phase !== 'intro' && this.markerT <= 0)) return;
+    const a = this.phase === 'intro' ? 1 : clamp(this.markerT / 0.6, 0, 1);
+    const q = this.cam.project(p.x, 2.12, p.z);
+    const y = Math.max(150, q.y);
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.fillStyle = COLORS.red;
+    ctx.beginPath();
+    ctx.moveTo(q.x - 9, y - 12);
+    ctx.lineTo(q.x + 9, y - 12);
+    ctx.lineTo(q.x, y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    brushText(ctx, '나', q.x, y - 28, 22, { color: COLORS.red, stroke: '#fffaf0', strokeWidth: 4, alpha: a });
+  }
+
+  drawScoreboard(ctx) {
+    const cx = CONFIG.W / 2, top = 12, w = 780, h = 94, x0 = cx - w / 2;
+    ctx.save();
+    const wood = ctx.createLinearGradient(0, top, 0, top + h);
+    wood.addColorStop(0, '#6e4527');
+    wood.addColorStop(1, '#3f2615');
+    ctx.fillStyle = wood;
+    ctx.shadowColor = 'rgba(0,0,0,0.45)';
+    ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 3;
+    roundRect(ctx, x0, top, w, h, 10);
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.save();
+    roundRect(ctx, x0 + 7, top + 7, w - 14, h - 14, 6);
+    ctx.clip();
+    paperFill(ctx, x0 + 7, top + 7, w - 14, h - 14);
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(70,45,22,0.4)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(cx - 80, top + 15); ctx.lineTo(cx - 80, top + h - 15);
+    ctx.moveTo(cx + 80, top + 15); ctx.lineTo(cx + 80, top + h - 15);
+    ctx.stroke();
+    const t = this.encho ? this.enchoTime : this.clock;
+    const sec = this.encho ? Math.floor(t) : Math.ceil(t);
+    const str = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+    const low = !this.encho && this.clock <= 30;
+    brushText(ctx, str, cx, top + 40, 38, { color: low ? COLORS.red : COLORS.ink });
+    brushText(ctx, this.encho ? '연장' : (ROUND_NAMES[this.round] || ''), cx, top + 74, 18, { color: '#5a4630', weight: 'normal' });
+    this.drawSide(ctx, this.left, -1, x0, top, w);
+    this.drawSide(ctx, this.right, 1, x0, top, w);
+    ctx.restore();
+  }
+
+  drawSide(ctx, f, dir, x0, top, w) {
+    const cx = CONFIG.W / 2;
+    const edge = dir < 0 ? x0 + 18 : x0 + w - 18;
+    const inward = -dir;
+    const C = COLORS[f.color];
+    const chipX = dir < 0 ? edge : edge - 14;
+    ctx.fillStyle = C.ribbon;
+    ctx.fillRect(chipX, top + 17, 14, 60);
+    ctx.strokeStyle = 'rgba(0,0,0,0.4)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(chipX + 0.5, top + 17.5, 13, 59);
+    const nameX = edge + inward * 26;
+    const align = dir < 0 ? 'left' : 'right';
+    const size = Math.min(28, 176 / Math.max(1, [...f.name].length));
+    brushText(ctx, f.name, nameX, top + 38, size, { align });
+    const sub = `${C.name}${f.isPlayer ? ' · 나' : ''}${f.aff ? ' · ' + f.aff : ''}`;
+    brushText(ctx, sub, nameX, top + 70, 14, { align, weight: 'normal', color: '#5a4630' });
+    // 득점 표시 (㉤ 머리 ㉦ 손목 ㉭ 허리 ㉥ 반칙)
+    for (let i = 0; i < CONFIG.POINTS_TO_WIN; i++) {
+      const px = cx + dir * (112 + i * 44), py = top + 40;
+      const m = f.points[i];
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = m ? COLORS.red : 'rgba(90,70,48,0.25)';
+      ctx.beginPath();
+      ctx.arc(px, py, 17, 0, Math.PI * 2);
+      ctx.stroke();
+      if (m) brushText(ctx, TARGETS[m].mark, px, py + 1, 20, { color: COLORS.red });
+    }
+    // 반칙 ▲
+    for (let i = 0; i < f.hansoku; i++) {
+      const px = cx + dir * (112 + i * 22), py = top + 74;
+      ctx.fillStyle = COLORS.red;
+      ctx.beginPath();
+      ctx.moveTo(px, py - 8);
+      ctx.lineTo(px + 8, py + 6);
+      ctx.lineTo(px - 8, py + 6);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  /* 거리 막대 — 원간·일족일도·근간, 기술마다 완벽한 거리 */
+  drawGauge(ctx) {
+    if (!this.player || (this.phase !== 'fight' && this.phase !== 'point')) return;
+    const p = this.player, o = this.other(p);
+    const d = (o.x - p.x) * p.facing, dz = Math.abs(o.z - p.z);
+    const x0 = 470, x1 = 850, y = 664, lo = 0.6, hi = 3.4;
+    const X = (m) => lerp(x0, x1, (clamp(m, lo, hi) - lo) / (hi - lo));
+    ctx.save();
+    ctx.fillStyle = 'rgba(22,14,9,0.62)';
+    roundRect(ctx, x0 - 90, y - 38, x1 - x0 + 130, 84, 10);
+    ctx.fill();
+    const [mlo, mhi] = perfectWindow('men', false);
+    const zones = [[lo, mlo, '#3b2f27'], [mlo, mhi, '#a8332a'], [mhi, 2.61, '#6e3b2f'], [2.61, hi, '#5d554c']];
+    for (const [a, b, c] of zones) {
+      ctx.fillStyle = c;
+      ctx.fillRect(X(a), y - 4, X(b) - X(a), 9);
+    }
+    [['kote', '손목 J'], ['men', '머리 K'], ['do', '허리 L']].forEach(([type, label], i) => {
+      const yy = y + 15 + i * 8;
+      for (const back of [true, false]) {
+        const [a, b] = perfectWindow(type, back);
+        ctx.fillStyle = back ? 'rgba(240,225,190,0.32)' : 'rgba(240,225,190,0.85)';
+        ctx.fillRect(X(a), yy - 1.5, X(b) - X(a), 3);
+      }
+      brushText(ctx, label, x0 - 10, yy, 11, { align: 'right', color: '#e9dcc0', weight: 'normal' });
+    });
+    const mx = X(d);
+    const off = dz > 0.15;
+    ctx.fillStyle = off ? '#e3a23b' : '#fff6e4';
+    ctx.beginPath();
+    ctx.moveTo(mx, y - 6);
+    ctx.lineTo(mx - 7, y - 17);
+    ctx.lineTo(mx + 7, y - 17);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillRect(mx - 1, y - 6, 2, 38);
+    let label = d < mlo ? '근간 — 빼면서 치기 거리' : d <= mhi ? '일족일도 — 칠 거리' : '원간 — 먼 거리';
+    if (off) label = '옆으로 어긋남 — W·S로 맞추기';
+    brushText(ctx, label, clamp(mx, x0 + 70, x1 - 70), y - 27, 14, { color: off ? '#f0b85a' : '#f6ecd8', weight: 'normal' });
+    brushText(ctx, '거리', x0 - 62, y + 1, 15, { color: '#cdb994', weight: 'normal' });
+    ctx.restore();
+  }
+
+  drawHelp(ctx) {
+    if (!this.player || this.ai.has(this.player)) return;
+    ctx.save();
+    ctx.globalAlpha = this.helpT < 40 ? 0.9 : 0.45;
+    ctx.fillStyle = 'rgba(22,14,9,0.6)';
+    roundRect(ctx, 14, 640, 330, 66, 8);
+    ctx.fill();
+    brushText(ctx, 'A·D 앞뒤   W·S 옆걸음', 28, 660, 15, { align: 'left', color: '#f2e6cf', weight: 'normal' });
+    brushText(ctx, 'J 손목   K 머리   L 허리', 28, 682, 15, { align: 'left', color: '#f2e6cf', weight: 'normal' });
+    brushText(ctx, '뒤로 누르며 치기 = 빼면서 치기', 28, 700, 12, { align: 'left', color: '#cdb994', weight: 'normal' });
+    ctx.restore();
+    brushText(ctx, 'Esc 일시정지 · M 소리', CONFIG.W - 18, 700, 14, { align: 'right', color: '#e9dcc0', weight: 'normal', alpha: 0.75 });
+  }
+
+  drawIntroCard(ctx) {
+    if (this.introCard <= 0) return;
+    const t = 3.4 - this.introCard;
+    const a = Math.min(clamp(t / 0.3, 0, 1), clamp(this.introCard / 0.5, 0, 1));
+    const cx = CONFIG.W / 2, cy = 310;
+    inkSwipe(ctx, cx, cy, 760, 160, '#15100c', 77, 0.96 * a);   // 뒤쪽 대회 현수막 글씨가 비치지 않게 진하게
+    brushText(ctx, ROUND_NAMES[this.round] || '', cx, cy - 30, 56, { color: '#f4ead6', alpha: a });
+    const L = this.left, R = this.right;
+    brushText(ctx, `${L.name} (${COLORS[L.color].name})   對   ${R.name} (${COLORS[R.color].name})`, cx, cy + 34, 26, { color: '#f4ead6', alpha: a, weight: 'normal' });
+  }
+
+  drawCall(ctx) {
+    const c = this.callShow;
+    if (!c) return;
+    const appear = clamp(c.t / 0.12, 0, 1), fade = clamp((c.dur - c.t) / 0.3, 0, 1);
+    const a = Math.min(appear, fade);
+    const size = c.big ? 80 : 60;
+    const sc = 1 + (1 - easeOut(appear)) * 0.35;
+    ctx.save();
+    ctx.translate(CONFIG.W / 2, 205);
+    ctx.scale(sc, sc);
+    ctx.font = font(size, 'bold');
+    const tw = ctx.measureText(c.text).width;
+    inkSwipe(ctx, 0, 0, Math.round(tw + size * 1.7), Math.round(size * 1.3), '#15100c', [...c.text].length * 31 + 7, 0.9 * a);
+    brushText(ctx, c.text, 0, 4, size, { color: '#f6eddb', alpha: a });
+    if (c.side) {
+      const S = SIDE[c.side.color], sx = tw / 2 + size * 0.95, r = size * 0.32;
+      ctx.globalAlpha = a;
+      ctx.fillStyle = S.flag;
+      ctx.strokeStyle = S.flagEdge;
+      ctx.lineWidth = 2;
+      roundRect(ctx, sx - r, -r, r * 2, r * 2, 6);
+      ctx.fill();
+      ctx.stroke();
+      brushText(ctx, S.flagName, sx, 3, size * 0.4, { color: c.side.color === 'white' ? COLORS.ink : '#ffffff', alpha: a });
+    }
+    ctx.restore();
+  }
+
+  drawDebug(ctx) {
+    const L = this.left, R = this.right, J = this.lastJudge;
+    const lines = [
+      `phase ${this.phase}  clock ${this.clock.toFixed(1)}  encho ${this.encho}  gtime ${this.gtime.toFixed(1)}`,
+      `dist ${(R.x - L.x).toFixed(2)}  dz ${(R.z - L.z).toFixed(2)}`,
+      `L ${L.state} ${L.openKey()} x${L.x.toFixed(2)} z${L.z.toFixed(2)} pts ${L.points.join(',')} 반칙${L.hansoku}`,
+      `R ${R.state} ${R.openKey()} x${R.x.toFixed(2)} z${R.z.toFixed(2)} pts ${R.points.join(',')} 반칙${R.hansoku}`,
+    ];
+    for (const [f, ai] of this.ai) lines.push(`${f === L ? 'L' : 'R'} AI ${ai.mode} lv${ai.lv} ${ai.styleName}`);
+    if (J) lines.push(`judge ${J.type} ${J.contact} q${J.q.toFixed(2)} flags${J.flags} err${J.err.toFixed(2)} dz${J.dz.toFixed(2)} open${J.open} (${J.key})`);
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillRect(8, 116, 600, lines.length * 18 + 10);
+    ctx.fillStyle = '#e8ffe8';
+    ctx.font = '13px monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    lines.forEach((l, i) => ctx.fillText(l, 16, 134 + i * 18));
+    ctx.restore();
+  }
+
+  drawPause(ctx) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(14,9,5,0.62)';
+    ctx.fillRect(0, 0, CONFIG.W, CONFIG.H);
+    const cx = CONFIG.W / 2, cy = CONFIG.H / 2;
+    ctx.save();
+    roundRect(ctx, cx - 260, cy - 130, 520, 260, 14);
+    ctx.clip();
+    paperFill(ctx, cx - 260, cy - 130, 520, 260);
+    ctx.restore();
+    brushText(ctx, '일시정지', cx, cy - 62, 52);
+    brushText(ctx, 'Esc — 계속하기', cx, cy + 8, 22, { weight: 'normal' });
+    brushText(ctx, 'Q — 기권하고 처음으로', cx, cy + 44, 22, { weight: 'normal', color: COLORS.red });
+    brushText(ctx, `M — 소리 ${Sound.muted ? '켜기' : '끄기'}`, cx, cy + 80, 18, { weight: 'normal', color: '#5a4630' });
+    ctx.restore();
+  }
+}
