@@ -1,6 +1,15 @@
 'use strict';
 /* 화면 — 제목, 대진표, 선수 소개, 시합, 결과, 우승(상장) */
 
+/* 올린 버전 — index.html이 붙인 ?v=(tools/stamp.js). 휴대폰이 예전 파일을 쓰고 있지 않은지 제목 화면에서 확인 */
+const BUILD = (() => {
+  try {
+    const v = new URL(document.currentScript.src).searchParams.get('v') || '';
+    const m = v.match(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)$/);
+    return m ? `${m[1]}.${m[2]}.${m[3]} ${m[4]}:${m[5]}` : v;
+  } catch (e) { return ''; }
+})();
+
 /* 요령 — 키 이름이 들어간 것은 [키보드, 터치] 두 가지로 씀 */
 const TIPS = [
   ['상대가 칼을 드는 순간이 빈틈 — 그때 손목(J)!', '상대가 칼을 드는 순간이 빈틈 — 그때 손목!'],
@@ -290,6 +299,7 @@ const TitleScene = {
     }
     const best = Game.best >= ROUND_NAMES.length ? `우승 ${Game.titles}회` : Game.best >= 1 ? `${ROUND_NAMES[Game.best]} 진출` : '아직 없음';
     brushText(ctx, `최고 기록 — ${best}`, W - 24, 32, 18, { align: 'right', weight: 'normal', color: '#5a4630' });
+    if (BUILD) brushText(ctx, `버전 ${BUILD}`, W - 24, 60, Touch.on ? 18 : 13, { align: 'right', weight: 'normal', color: Touch.on ? '#5a4630' : '#7a6448' });
     // 소리 켜고 끄기 — 키보드는 M (글자를 눌러도 됨), 터치는 버튼
     const snd = this.buttons.find((b) => b.id === 'sound');
     if (touch) drawButton(ctx, Object.assign({}, snd, { label: Sound.muted ? '소리 꺼짐' : '소리 켜짐', size: 18 }), false);

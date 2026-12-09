@@ -4,11 +4,12 @@
 /*
  * 자세: 선수 기준 미터 좌표 (x: 앞쪽 +, y: 위쪽 +, 발 사이 바닥이 원점)
  *  hipY 엉덩이 높이, lean 상체 숙임(앞 +), head 고개, front/back 앞발·뒷발 x, heel 뒤꿈치 들림
- *  lhx·lhy 왼손(칼자루 끝을 쥔 손) 위치, sword 죽도 각도(라디안, 앞 수평 0, 위 +)
+ *  lhx·lhy 칼자루 끝을 쥔 손 위치 (중단·상단은 왼손, 이도류는 큰 칼을 쥔 오른손), sword 죽도 각도(라디안, 앞 수평 0, 위 +)
  *  yaw 죽도를 옆으로 돌린 정도(라디안, 0이면 옆모습 평면 안, + 선수의 오른쪽) — 허리처럼 칼이 옆으로 누울 때.
  *      오른쪽을 보는 선수는 오른쪽이 카메라 쪽, 왼쪽을 보는 선수는 오른쪽이 카메라 반대쪽
- *  grip 칼자루 끝에서 왼손까지, free 오른손을 칼에서 뗀 정도, rhx·rhy 뗀 오른손 위치
- *  s2 이도류의 짧은 칼 각도 (오른손에 쥠 — 이도류 선수만 그림)
+ *  grip 칼자루 끝에서 그 손까지, free 다른 손을 칼에서 뗀 정도, rhx·rhy 뗀 손 위치
+ *      (중단·상단은 오른손 — free 0이면 코등이 쪽을 쥠. 이도류는 짧은 칼을 쥔 왼손)
+ *  s2 이도류의 짧은 칼 각도 (왼손에 쥠 — 이도류 선수만 그림)
  */
 const YAW_DROP = 0.22;   // 칼이 카메라 쪽(옆)을 향할 때 아래로 보이는 정도
 
@@ -27,10 +28,12 @@ const POSES = {
   menHit:  mkPose({ hipY: 0.90, lean: 0.14, head: 0.05, front: 0.48, back: -0.12, heel: 0.95, lhx: 0.46, lhy: 1.46, sword: 0.28 }),
   // 허리(오른허리) — 칼을 오른쪽 어깨 위로 들었다가(doUp), 오른쪽 위에서 왼쪽 아래로 비스듬히 내려 베며(doMid),
   // 손목을 돌려 칼끝이 내 왼쪽 앞을 향한 채 상대 오른쪽 허리를 벰(doHit).
-  // 칼끝이 내 오른쪽(yaw +)으로 오면 상대 왼쪽 허리를 치는 역허리가 되므로 끝은 yaw −
+  // 칼끝이 내 오른쪽(yaw +)으로 오면 상대 왼쪽 허리를 치는 역허리가 되므로 끝은 yaw −.
+  // 맞는 순간 손은 가슴 높이, 칼은 비스듬히 내려가 상대 허리 옆을 지나 칼끝이 상대 등 뒤로 나옴
+  //  — 옆에서 보면 오른쪽을 보는 선수의 칼은 상대 몸 뒤로, 왼쪽을 보는 선수의 칼은 상대 몸 앞으로 지나감
   doUp:    mkPose({ hipY: 0.94, lean: -0.02, front: 0.26, back: -0.15, heel: 0.6, lhx: 0.12, lhy: 1.66, sword: 2.05, yaw: 0.75 }),
   doMid:   mkPose({ hipY: 0.91, lean: 0.07, head: 0.02, front: 0.36, back: -0.14, heel: 0.8, lhx: 0.26, lhy: 1.42, sword: 0.80, yaw: -0.25 }),
-  doHit:   mkPose({ hipY: 0.88, lean: 0.16, head: 0.05, front: 0.46, back: -0.14, heel: 0.9, lhx: 0.46, lhy: 1.14, sword: -0.06, yaw: -0.80 }),
+  doHit:   mkPose({ hipY: 0.88, lean: 0.16, head: 0.05, front: 0.46, back: -0.14, heel: 0.9, lhx: 0.55, lhy: 1.30, sword: -0.22, yaw: -0.18 }),
   // 받아허리 — 칼을 비스듬히 들어 상대 칼을 받음
   kaeshiRecv: mkPose({ hipY: 0.92, lean: -0.03, head: -0.05, front: 0.24, back: -0.16, heel: 0.6, lhx: 0.20, lhy: 1.56, sword: 0.62, yaw: 0.3 }),
   sageto:  mkPose({ hipY: 0.95, lean: 0, front: 0.07, back: -0.07, heel: 0, lhx: 0.02, lhy: 0.98, sword: -0.75, grip: 0.27, free: 1, rhx: 0.06, rhy: 0.95 }), // 칼을 내려 든 자세
@@ -48,7 +51,7 @@ const POSES = {
   // 한 손 머리·손목 — 왼팔을 쭉 뻗어 멀리까지 닿게 하고, 오른손은 허리로 당김
   jodanMenHit:  mkPose({ hipY: 0.88, lean: 0.16, head: 0.05, front: 0.52, back: -0.12, heel: 0.95, lhx: 0.60, lhy: 1.56, sword: 0.20, free: 1, rhx: -0.02, rhy: 1.00 }),
   jodanKoteHit: mkPose({ hipY: 0.89, lean: 0.12, head: 0.04, front: 0.45, back: -0.12, heel: 0.9, lhx: 0.56, lhy: 1.32, sword: -0.08, free: 1, rhx: -0.02, rhy: 1.00 }),
-  // 이도류 — 왼손 긴 칼은 상단, 오른손 짧은 칼(s2)은 칼끝을 상대 목에 겨눔
+  // 이도류 — 오른손 긴 칼은 상단, 왼손 짧은 칼(s2)은 칼끝을 상대 목에 겨눔
   nito:    mkPose({ hipY: 0.93, lean: 0.02, front: 0.21, back: -0.17, heel: 0.55, lhx: 0.24, lhy: 1.80, sword: 2.25, yaw: 0.12, free: 1, rhx: 0.32, rhy: 1.12, s2: 0.30 }),
   nitoUp:  mkPose({ hipY: 0.94, lean: -0.01, front: 0.24, back: -0.17, heel: 0.65, lhx: 0.20, lhy: 1.84, sword: 2.45, yaw: 0.10, free: 1, rhx: 0.30, rhy: 1.14, s2: 0.35 }),
   nitoMenHit:  mkPose({ hipY: 0.88, lean: 0.16, head: 0.05, front: 0.52, back: -0.12, heel: 0.95, lhx: 0.60, lhy: 1.56, sword: 0.20, free: 1, rhx: 0.36, rhy: 1.14, s2: 0.15 }),
@@ -63,11 +66,11 @@ const GUARD_POSE = { men: 'guardMen', kote: 'guardKote' };
 /*
  * 자세별 포즈 — STANCE_POSES[자세][이름]. idle은 시합 중 겨누는 자세
  *  상단: 겨눔·치기만 다름 (시합 전후 걸어 다닐 때는 중단)
- *  이도류: 모든 포즈에서 오른손이 짧은 칼을 쥠
+ *  이도류: 모든 포즈에서 오른손이 긴 칼, 왼손이 짧은 칼을 쥠 (포즈의 lh 자리를 오른손, rh 자리를 왼손으로 그림)
  */
 const NITO_HAND = { free: 1, rhx: 0.32, rhy: 1.12, s2: 0.30 };
 const NITO_EXTRA = {
-  sageto: { s2: -1.15 },   // 짧은 칼도 내려 듦 (오른손은 원래 칼에서 떨어져 있음)
+  sageto: { s2: -1.15 },   // 짧은 칼도 내려 듦 (짧은 칼을 쥔 왼손은 원래 칼에서 떨어져 있음)
   bow:    { s2: -0.90 },
   sonkyo: { free: 1, rhx: 0.22, rhy: 0.90, s2: 0.55 },
   hitMen: { free: 1, rhx: 0.24, rhy: 1.10, s2: 0.60 },
@@ -489,8 +492,8 @@ class Fighter {
     const a = this.attack;
     if (a.t < (a.kaeshi ? a.su : a.su * 0.7) || a.t > a.im + 0.05) return;
     const f = this.facing, J = solvePose(this.pose, f);
-    const k = a.type === 'do' ? 0.3 : 0.6;
-    this.trailLife = a.type === 'do' ? 0.16 : 0.1;
+    const k = a.type === 'do' ? 0.2 : 0.6;
+    this.trailLife = a.type === 'do' ? 0.22 : 0.1;
     this.trailDo = a.type === 'do';
     this.trail.push({
       age: 0,

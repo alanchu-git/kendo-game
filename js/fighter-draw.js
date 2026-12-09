@@ -36,7 +36,7 @@ function solvePose(P, facing = 1) {
   const hipF = { x: hip.x + 0.03, y: hip.y }, hipB = { x: hip.x - 0.03, y: hip.y };
   const fAnkle = { x: P.front, y: 0.075 + P.heelF * 0.08 };
   const bAnkle = { x: P.back, y: 0.075 + P.heel * 0.08 };
-  // 이도류 짧은 칼 — 오른손이 자루 끝 가까이를 쥠
+  // 이도류 짧은 칼 — 왼손(rh 자리)이 자루 끝 가까이를 쥠
   const dir2 = { x: Math.cos(P.s2), y: Math.sin(P.s2) };
   const pommel2 = { x: rh.x - dir2.x * 0.05, y: rh.y - dir2.y * 0.05 };
   return {
@@ -503,21 +503,24 @@ const FighterArt = (() => {
     const front = { hip: J.hipF, knee: J.fKnee, ankle: J.fAnkle, heel: J.heelF };
     const back = { hip: J.hipB, knee: J.bKnee, ankle: J.bAnkle, heel: J.heel };
     const farLeg = frontNear ? back : front, nearLeg = frontNear ? front : back;
-    const rArm = { elbow: J.rElbow, hand: J.rh }, lArm = { elbow: J.lElbow, hand: J.lh };
-    const farArm = nearRight ? lArm : rArm, nearArm = nearRight ? rArm : lArm;
-    // 이도류 짧은 칼은 오른손에 — 오른손이 카메라 쪽이면 몸 앞에, 아니면 몸 뒤에 그림
+    // 손 — 중단·상단은 오른손이 코등이 쪽(rh), 왼손이 칼자루 끝(lh)을 쥠.
+    // 이도류는 오른손이 큰 칼(lh 자리), 왼손이 짧은 칼(rh 자리)을 쥠
     const nito = f.stance === 'nito';
+    const mainArm = { elbow: J.lElbow, hand: J.lh }, otherArm = { elbow: J.rElbow, hand: J.rh };
+    const rArm = nito ? mainArm : otherArm, lArm = nito ? otherArm : mainArm;
+    const farArm = nearRight ? lArm : rArm, nearArm = nearRight ? rArm : lArm;
+    // 이도류 짧은 칼은 왼손에 — 왼손이 카메라 쪽(왼쪽을 보는 선수)이면 몸 앞에, 아니면 몸 뒤에 그림
 
     ribbon(ctx, J, C, f);
     leg(ctx, farLeg.hip, farLeg.knee, farLeg.ankle, farLeg.heel, C, true);
-    if (nito && !nearRight) shinai(ctx, J.pommel2, J.dir2, SHORT);
+    if (nito && nearRight) shinai(ctx, J.pommel2, J.dir2, SHORT);
     sleeve(ctx, J.shoulder, farArm.elbow, C, true);
     kote(ctx, farArm.elbow, farArm.hand, true);
     leg(ctx, nearLeg.hip, nearLeg.knee, nearLeg.ankle, nearLeg.heel, C, false);
     torso(ctx, J, C, look);
     men(ctx, J, look, f);
     shinai(ctx, J.pommel, J.dir);
-    if (nito && nearRight) shinai(ctx, J.pommel2, J.dir2, SHORT);
+    if (nito && !nearRight) shinai(ctx, J.pommel2, J.dir2, SHORT);
     sleeve(ctx, J.shoulder, nearArm.elbow, C, false);
     kote(ctx, nearArm.elbow, nearArm.hand, false);
     ctx.restore();
