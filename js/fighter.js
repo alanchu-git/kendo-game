@@ -5,7 +5,8 @@
  * 자세: 선수 기준 미터 좌표 (x: 앞쪽 +, y: 위쪽 +, 발 사이 바닥이 원점)
  *  hipY 엉덩이 높이, lean 상체 숙임(앞 +), head 고개, front/back 앞발·뒷발 x, heel 뒤꿈치 들림
  *  lhx·lhy 왼손(칼자루 끝을 쥔 손) 위치, sword 죽도 각도(라디안, 앞 수평 0, 위 +)
- *  yaw 죽도를 옆으로 돌린 정도(라디안, 0이면 옆모습 평면 안) — 허리 횡베기처럼 칼이 옆으로 누울 때
+ *  yaw 죽도를 옆으로 돌린 정도(라디안, 0이면 옆모습 평면 안, + 선수의 오른쪽) — 허리처럼 칼이 옆으로 누울 때.
+ *      오른쪽을 보는 선수는 오른쪽이 카메라 쪽, 왼쪽을 보는 선수는 오른쪽이 카메라 반대쪽
  *  grip 칼자루 끝에서 왼손까지, free 오른손을 칼에서 뗀 정도, rhx·rhy 뗀 오른손 위치
  *  s2 이도류의 짧은 칼 각도 (오른손에 쥠 — 이도류 선수만 그림)
  */
@@ -24,11 +25,12 @@ const POSES = {
   koteHit: mkPose({ hipY: 0.90, lean: 0.12, head: 0.04, front: 0.42, back: -0.12, heel: 0.9, lhx: 0.40, lhy: 1.24, sword: -0.12 }),
   menUp:   mkPose({ hipY: 0.94, lean: -0.02, head: -0.04, front: 0.26, back: -0.15, heel: 0.6, lhx: 0.11, lhy: 1.76, sword: 1.85 }),
   menHit:  mkPose({ hipY: 0.90, lean: 0.14, head: 0.05, front: 0.48, back: -0.12, heel: 0.95, lhx: 0.46, lhy: 1.46, sword: 0.28 }),
-  // 허리 횡베기 — 칼을 오른쪽 어깨 위로 들었다가(doUp), 허리 높이에서 칼끝이 뒤를 향하게 눕히고(doMid),
-  // 허리 높이 그대로 앞으로 쓸어 상대 오른쪽 허리를 벰(doHit)
-  doUp:    mkPose({ hipY: 0.94, lean: -0.02, front: 0.26, back: -0.15, heel: 0.6, lhx: 0.10, lhy: 1.62, sword: 1.95, yaw: 1.0 }),
-  doMid:   mkPose({ hipY: 0.91, lean: 0.06, head: 0.02, front: 0.34, back: -0.14, heel: 0.8, lhx: 0.12, lhy: 1.24, sword: 0.12, yaw: 2.1 }),
-  doHit:   mkPose({ hipY: 0.88, lean: 0.16, head: 0.05, front: 0.45, back: -0.14, heel: 0.9, lhx: 0.36, lhy: 1.13, sword: -0.04, yaw: 0.5 }),
+  // 허리(오른허리) — 칼을 오른쪽 어깨 위로 들었다가(doUp), 오른쪽 위에서 왼쪽 아래로 비스듬히 내려 베며(doMid),
+  // 손목을 돌려 칼끝이 내 왼쪽 앞을 향한 채 상대 오른쪽 허리를 벰(doHit).
+  // 칼끝이 내 오른쪽(yaw +)으로 오면 상대 왼쪽 허리를 치는 역허리가 되므로 끝은 yaw −
+  doUp:    mkPose({ hipY: 0.94, lean: -0.02, front: 0.26, back: -0.15, heel: 0.6, lhx: 0.12, lhy: 1.66, sword: 2.05, yaw: 0.75 }),
+  doMid:   mkPose({ hipY: 0.91, lean: 0.07, head: 0.02, front: 0.36, back: -0.14, heel: 0.8, lhx: 0.26, lhy: 1.42, sword: 0.80, yaw: -0.25 }),
+  doHit:   mkPose({ hipY: 0.88, lean: 0.16, head: 0.05, front: 0.46, back: -0.14, heel: 0.9, lhx: 0.46, lhy: 1.14, sword: -0.06, yaw: -0.80 }),
   // 받아허리 — 칼을 비스듬히 들어 상대 칼을 받음
   kaeshiRecv: mkPose({ hipY: 0.92, lean: -0.03, head: -0.05, front: 0.24, back: -0.16, heel: 0.6, lhx: 0.20, lhy: 1.56, sword: 0.62, yaw: 0.3 }),
   sageto:  mkPose({ hipY: 0.95, lean: 0, front: 0.07, back: -0.07, heel: 0, lhx: 0.02, lhy: 0.98, sword: -0.75, grip: 0.27, free: 1, rhx: 0.06, rhy: 0.95 }), // 칼을 내려 든 자세
@@ -116,6 +118,7 @@ class Fighter {
     this.ribbon = Math.random() * 6;
     this.trail = [];
     this.trailLife = 0.1;
+    this.trailDo = false;
     this.points = [];
     this.hansoku = 0;
     this.stunT = 0;
@@ -443,13 +446,13 @@ class Fighter {
   /* 칼을 들었다가(su) 치는(im) 자세 */
   swingPose(a, hit) {
     if (a.type === 'do') {
-      // 허리 횡베기: 들기 → 손목을 돌려 칼을 옆으로 눕힘 → 옆으로 벰. 받아허리는 받은(막은) 자세에서 바로 돌려 벰
+      // 허리: 오른쪽 어깨 위로 들기 → 오른쪽 위에서 왼쪽 아래로 비스듬히 벰. 받아허리는 받은(막은) 자세에서 바로 손목을 돌려 벰
       const doUp = this.P('doUp'), doMid = this.P('doMid');
       if (!a.kaeshi && a.t < a.su) return lerpPose(a.from, doUp, easeOut(a.t / a.su));
       const start = a.kaeshi ? a.cutFrom : doUp;
       const mid = a.su + (a.im - a.su) * 0.35;
       if (a.t < mid) return lerpPose(start, doMid, easeInOut((a.t - a.su) / (mid - a.su)));
-      return lerpPose(doMid, hit, (a.t - mid) / (a.im - mid));   // 옆으로 쓸어 벰 — 끝까지 빠르게
+      return lerpPose(doMid, hit, (a.t - mid) / (a.im - mid));   // 끝까지 빠르게
     }
     const up = this.P(a.type + 'Up');
     if (a.t < a.su) return lerpPose(a.from, up, easeOut(a.t / a.su));
@@ -463,7 +466,8 @@ class Fighter {
     const tp = opp.targetPoint(a.type);
     const tx = (tp.x - this.x) * this.facing, ty = tp.y + (a.type === 'men' ? 0.02 : 0);
     const base = this.P(a.type === 'kote' && ty > 1.5 ? 'menHit' : a.type + 'Hit');
-    const cy = Math.cos(base.yaw), sy = Math.sin(base.yaw) * YAW_DROP;
+    const yw = base.yaw * this.facing;   // 화면 기준 (카메라 쪽 +)
+    const cy = Math.cos(yw), sy = Math.sin(yw) * YAW_DROP;
     const px = base.lhx - Math.cos(base.sword) * cy * base.grip;
     const py = base.lhy - (Math.sin(base.sword) - sy * Math.cos(base.sword)) * base.grip;
     const ang = clamp(Math.atan2((ty - py) * cy + sy * (tx - px), tx - px), base.sword - 0.4, base.sword + 0.4);
@@ -471,16 +475,23 @@ class Fighter {
     return a.aim;
   }
 
-  /* 칼끝 궤적 — 허리 횡베기는 옆으로 쓸고 지나간 자리가 잘 보이도록 더 넓고 오래 남김 */
+  /* 허리를 베어 칼이 내 왼쪽(상대 오른쪽 허리)으로 가 있음 — 그리는 순서를 정할 때 씀 */
+  get cutsLeft() {
+    const a = this.attack;
+    return this.state === 'attack' && !!a && a.type === 'do' && this.pose.yaw < -0.1;
+  }
+
+  /* 칼끝 궤적 — 허리는 비스듬히 베고 지나간 자리가 잘 보이도록 더 넓고 오래 남김 */
   updateTrail(dt) {
     for (const p of this.trail) p.age += dt;
     while (this.trail.length && this.trail[0].age > this.trailLife) this.trail.shift();
     if (this.state !== 'attack') return;
     const a = this.attack;
     if (a.t < (a.kaeshi ? a.su : a.su * 0.7) || a.t > a.im + 0.05) return;
-    const J = solvePose(this.pose), f = this.facing;
+    const f = this.facing, J = solvePose(this.pose, f);
     const k = a.type === 'do' ? 0.3 : 0.6;
     this.trailLife = a.type === 'do' ? 0.16 : 0.1;
+    this.trailDo = a.type === 'do';
     this.trail.push({
       age: 0,
       tx: this.x + J.tip.x * f, ty: J.tip.y,

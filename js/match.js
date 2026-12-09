@@ -586,10 +586,18 @@ class Match {
     Stage.draw(ctx, cam);
     const items = [];
     this.refs.draw(ctx, cam, this.left.color, this.right.color, items);
-    for (const f of this.fighters) items.push({ z: f.z, draw: () => drawFighter(ctx, cam, f) });
+    // 허리는 내 왼쪽(상대 오른쪽 허리)으로 베므로, 칼이 왼쪽으로 가 있는 동안에는
+    // 오른쪽을 보는 선수(왼쪽이 화면 안쪽)는 상대 몸 뒤로, 왼쪽을 보는 선수(왼쪽이 화면 앞쪽)는 상대 몸 앞으로 그림.
+    // 허리 궤적도 칼과 같이 상대 몸 앞뒤로 지나가게 선수와 함께 그림
+    for (const f of this.fighters) {
+      const o = this.other(f);
+      let z = f.z;
+      if (f.cutsLeft) z = f.facing > 0 ? Math.min(z, o.z - 0.001) : Math.max(z, o.z + 0.001);
+      items.push({ z, draw: () => { drawFighter(ctx, cam, f); if (f.trailDo) drawTrail(ctx, cam, f); } });
+    }
     items.sort((a, b) => a.z - b.z);
     for (const it of items) it.draw();
-    for (const f of this.fighters) drawTrail(ctx, cam, f);
+    for (const f of this.fighters) if (!f.trailDo) drawTrail(ctx, cam, f);
     this.drawInks(ctx);
     this.drawTexts(ctx);
     this.drawMarker(ctx);

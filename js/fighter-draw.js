@@ -17,7 +17,7 @@ function ik(a, b, l1, l2, bend) {
 }
 
 /* 자세 → 관절 좌표 (선수 기준: 앞 +x, 위 +y, 단위 m) */
-function solvePose(P) {
+function solvePose(P, facing = 1) {
   const sl = Math.sin(P.lean), cl = Math.cos(P.lean);
   const hip = { x: P.hipX, y: P.hipY };
   const shoulder = { x: hip.x + sl * 0.47, y: hip.y + cl * 0.47 };
@@ -25,7 +25,8 @@ function solvePose(P) {
   const headAng = P.lean + P.head;
   const head = { x: neck.x + Math.sin(headAng) * 0.13, y: neck.y + Math.cos(headAng) * 0.13 };
   // 칼을 옆으로 돌리면(yaw) 옆모습에서는 그만큼 짧아 보이고, 카메라가 살짝 내려다보므로 카메라 쪽으로 올수록 조금 아래로 보임
-  const yaw = P.yaw || 0, cs = Math.cos(P.sword);
+  // yaw는 선수의 오른쪽이 + — 오른쪽을 보는 선수는 오른쪽이 카메라 쪽, 왼쪽을 보는 선수는 카메라 반대쪽
+  const yaw = (P.yaw || 0) * facing, cs = Math.cos(P.sword);
   const dir = { x: cs * Math.cos(yaw), y: Math.sin(P.sword) - YAW_DROP * Math.sin(yaw) * cs };
   const lh = { x: P.lhx, y: P.lhy };
   const pommel = { x: lh.x - dir.x * P.grip, y: lh.y - dir.y * P.grip };
@@ -480,7 +481,7 @@ const FighterArt = (() => {
   function draw(ctx, cam, f) {
     const g = cam.project(f.x, 0, f.z);
     const s = g.s, F = f.facing;
-    const J = solvePose(f.pose);
+    const J = solvePose(f.pose, F);
     const C = COLORS[f.color];
     const look = f.look || LOOKS.player;
     // 바닥 그림자
