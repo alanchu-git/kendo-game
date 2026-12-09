@@ -21,7 +21,9 @@ function solvePose(P) {
   const neck = { x: hip.x + sl * 0.55, y: hip.y + cl * 0.55 };
   const headAng = P.lean + P.head;
   const head = { x: neck.x + Math.sin(headAng) * 0.13, y: neck.y + Math.cos(headAng) * 0.13 };
-  const dir = { x: Math.cos(P.sword), y: Math.sin(P.sword) };
+  // 칼을 옆으로 돌리면(yaw) 옆모습에서는 그만큼 짧아 보이고, 카메라가 살짝 내려다보므로 카메라 쪽으로 올수록 조금 아래로 보임
+  const yaw = P.yaw || 0, cs = Math.cos(P.sword);
+  const dir = { x: cs * Math.cos(yaw), y: Math.sin(P.sword) - YAW_DROP * Math.sin(yaw) * cs };
   const lh = { x: P.lhx, y: P.lhy };
   const pommel = { x: lh.x - dir.x * P.grip, y: lh.y - dir.y * P.grip };
   const along = (t) => ({ x: pommel.x + dir.x * t, y: pommel.y + dir.y * t });
@@ -397,7 +399,8 @@ const FighterArt = (() => {
 
   /* 죽도 */
   function shinai(ctx, J) {
-    const d = J.dir, n = { x: -d.y, y: d.x };
+    const d = J.dir, dl = Math.hypot(d.x, d.y) || 1;
+    const n = { x: -d.y / dl, y: d.x / dl };   // 굵기는 칼이 짧아 보여도 그대로
     const at = (t, w) => ({ x: J.pommel.x + d.x * t + n.x * w, y: J.pommel.y + d.y * t + n.y * w });
     // 자루(쓰카)
     ctx.fillStyle = COLORS.tsuka;
@@ -512,7 +515,7 @@ const FighterArt = (() => {
     if (T.length < 2) return;
     for (let i = 1; i < T.length; i++) {
       const a = T[i - 1], b = T[i];
-      const al = clamp(1 - b.age / 0.1, 0, 1) * 0.55 * (i / T.length);
+      const al = clamp(1 - b.age / (f.trailLife || 0.1), 0, 1) * 0.55 * (i / T.length);
       if (al <= 0.01) continue;
       const p1 = cam.project(a.tx, a.ty, a.z), p2 = cam.project(a.mx, a.my, a.z);
       const p3 = cam.project(b.mx, b.my, b.z), p4 = cam.project(b.tx, b.ty, b.z);

@@ -30,7 +30,7 @@ const Input = (() => {
     endStep() { pressed.clear(); },
     setTyping(v) { typing = v; if (v) { down.clear(); pressed.clear(); } },
     get typing() { return typing; },
-    /* 플레이어 조작: A/D 앞뒤, W/S 옆걸음, J 손목, K 머리, L 허리 */
+    /* 플레이어 조작: A/D 앞뒤, W/S 옆걸음, J 손목, K 머리, L 허리, Space 막기(누르는 동안) */
     player() {
       return {
         left: down.has('KeyA'),
@@ -40,11 +40,12 @@ const Input = (() => {
         kote: pressed.has('KeyJ'),
         men: pressed.has('KeyK'),
         do: pressed.has('KeyL'),
+        guard: down.has('Space'),
       };
     },
   };
 })();
 
 function emptyInput() {
-  return { left: false, right: false, up: false, down: false, kote: false, men: false, do: false };
+  return { left: false, right: false, up: false, down: false, kote: false, men: false, do: false, guard: false };
 }

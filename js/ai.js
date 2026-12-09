@@ -1,17 +1,20 @@
 'use strict';
-/* NPC — 반응 시간만큼 늦게 보는 눈, 거리 싸움, 공격 계획, 막기·피하기·받아치기, 빼면서 치기 */
+/* NPC — 반응 시간만큼 늦게 보는 눈, 거리 싸움, 공격 계획, 막기·받아허리·피하기·받아치기, 빼면서 치기 */
 
 /* 몸 중심 거리 D에서 공격을 시작하면, 맞는 순간 이상적인 거리에서 얼마나 벗어나는가 (발구름 자동 보정 포함) */
-function strikeErr(type, back, D) {
+function strikeErr(type, back, D, bonus = 0) {
   const A = ATTACKS[type];
   const base = back ? A.hiki : A.lunge;
-  const L = clamp(D - A.ideal, base - A.adj, base + A.adj);
+  const L = clamp(D - A.ideal, base - A.adj - bonus, base + A.adj + bonus);
   return D - L - A.ideal;
 }
 
+/* 기술 이름('men' 등)이나 기술 수치(받아허리 KAESHI 등) → 기술 수치 */
+const specOf = (t) => (typeof t === 'string' ? ATTACKS[t] : t);
+
 /* 거리 오차 → 거리 점수 (판정과 NPC가 같은 식을 씀) */
 function distScore(type, err) {
-  const A = ATTACKS[type], ae = Math.abs(err);
+  const A = specOf(type), ae = Math.abs(err);
   if (err > A.validTol + 0.2) return 0;                                       // 닿지 않음
   if (err > A.validTol) return lerp(0.55, 0.12, (err - A.validTol) / 0.2);    // 칼끝만 스침
   if (ae <= A.perfectTol) return 1;                                           // 완벽한 거리
@@ -20,14 +23,14 @@ function distScore(type, err) {
 }
 
 function contactOf(type, err, dz) {
-  const A = ATTACKS[type];
-  if (dz > 0.4 || err > A.validTol + 0.2) return 'whiff';
+  const A = specOf(type);
+  if (dz > (A.alignTol || 0.12) + 0.28 || err > A.validTol + 0.2) return 'whiff';
   if (err > A.validTol) return 'graze';
   if (err < -A.validTol) return 'jam';
   return 'hit';
 }
 
-const strikeScore = (type, back, D) => distScore(type, strikeErr(type, back, D));
+const strikeScore = (type, back, D, bonus = 0) => distScore(type, strikeErr(type, back, D, bonus));
 
 /* 완벽한 거리가 나오는 출발 거리 범위 */
 function perfectWindow(type, back) {
@@ -56,8 +59,8 @@ class AIController {
     me.speedMul = this.L.speed;
     this.hist = [];
     this.clock = 0;
-    this.seenWaza = { men: 1, kote: 1, do: 1 };   // 상대가 쓴 기술 (막을 부위를 짐작할 때)
-    this.lastOppAttack = 0;
+    this.guardHabit = 0;   // 한 시합 동안 상대가 칼을 들어 막는 것을 본 횟수 — 많을수록 허리를 더 씀
+    this.sawUp = false;
     this.reset();
   }
 
@@ -100,37 +103,39 @@ class AIController {
     return s;
   }
 
-  makePlan() {
-    const type = weighted(this.S.waza);
+  /* 공격 계획 — 상대가 막고 있으면 허리 (막기로는 허리를 막을 수 없음) */
+  makePlan(key, sure = false) {
+    // 상대가 자주 막으면 허리(막기로 못 막음)와 손목(빨라서 늦게 든 막기를 뚫음)을 더 씀
+    const w = Object.assign({}, this.S.waza), h = Math.min(this.guardHabit, 8);
+    w.do *= 1 + h * 0.6 * (0.3 + this.lv * 0.3);
+    w.kote *= 1 + h * 0.1 * (this.lv / 3);
+    const type = key === 'guard' && (sure || chance(this.readGuard())) ? 'do' : weighted(w);
     const [lo, hi] = perfectWindow(type, false);
     return {
       type,
+      sawGuard: key === 'guard',   // 막기를 보고 세운 계획이면 다시 판단하지 않음
       launch: lerp(lo, hi, rand(0.3, 0.8)),
       noise: (Math.random() + Math.random() - 1) * this.L.precision * 1.6,   // 거리 눈대중 오차
     };
   }
 
-  /* 지금 거리에서 가장 좋은 기술 */
-  best(d, key, hikiOnly = false, v = 0) {
+  /* 상대가 막고 있는 것을 알아채고 허리로 바꾸는 정도 */
+  readGuard() { return 0.25 + this.lv * 0.17; }
+
+  /* 지금 거리에서 가장 좋은 기술 (bonus: 받아치기로 발구름 거리가 더 넉넉할 때) */
+  best(d, key, hikiOnly = false, v = 0, bonus = 0) {
     const open = OPENNESS[key] || OPENNESS.idle;
     let out = null;
     for (const type of ['men', 'kote', 'do']) {
       const D = d - v * leadTime(type);
       for (const back of hikiOnly ? [true] : [false, true]) {
-        const sc = strikeScore(type, back, D);
-        if (sc < 0.55) continue;
-        const v = sc * open[type] * (0.4 + this.S.waza[type]);
-        if (!out || v > out.v) out = { type, back, score: sc, v };
+        const sc = strikeScore(type, back, D, bonus);
+        if (sc < 0.55 || open[type] <= 0) continue;   // 거리가 안 맞거나 막혀 있는 부위
+        const val = sc * open[type] * (0.4 + this.S.waza[type]);
+        if (!out || val > out.v) out = { type, back, score: sc, v: val };
       }
     }
     return out;
-  }
-
-  /* 상대가 칼을 드는 모습을 보고 어디를 막을지 짐작 */
-  guess(actual) {
-    if (actual === 'kote') return chance(0.7 + this.lv * 0.06) ? 'kote' : 'men';
-    if (chance(0.42 + this.lv * 0.12)) return actual;      // 머리·허리는 칼을 드는 모습이 비슷함
-    return weighted({ men: this.seenWaza.men, do: this.seenWaza.do, kote: this.seenWaza.kote * 0.4 });
   }
 
   update(dt, opp, match) {
@@ -141,12 +146,10 @@ class AIController {
     const inp = emptyInput();
     me.input = inp;
     if (match.phase !== 'fight') return;
-    if (opp.attack && opp.attack.id !== this.lastOppAttack) {
-      this.lastOppAttack = opp.attack.id;
-      this.seenWaza[opp.attack.type] += 1;
-    }
 
     const P = this.view(L.reaction);          // 상대의 동작 판단 (반응 지연)
+    if (P.key === 'guard' && !this.sawUp) this.guardHabit++;
+    this.sawUp = P.key === 'guard';
     const R = this.view(L.reaction * 0.5);    // 반사적으로 막을 때
     const Q = this.view(0.1);                 // 거리 눈대중은 거의 실시간
     const Q2 = this.view(0.2);
@@ -179,32 +182,52 @@ class AIController {
       me.guard = null;
     };
     const leadSide = () => (Math.abs(P.vz) > 0.8 ? Math.sign(P.vz) : 0);
+    // 옆으로 어긋나 있으면 치면서 그쪽으로 맞춤 (W·S를 함께 누름). 너무 어긋나면 닿지 않으니 치지 않음
+    const aimSide = () => leadSide() || (Math.abs(dz) > 0.16 ? Math.sign(dz) : 0);
+    const reach = Math.abs(dz) < 0.6;
 
-    // 1) 공격 중 — 이어 치기(연속 기술)만 생각
+    const evade = (back) => {
+      this.evadeT = 0.3;
+      this.evadeBack = back && backRoom > 1.3;
+      this.sideDir = me.z > 1.5 ? -1 : me.z < -1.5 ? 1 : (chance(0.5) ? 1 : -1);
+    };
+
+    // 1) 공격 중 — 이어 치기(연속 기술)만 생각. 상대가 막고 있으면 허리로 이어 침
     if (me.state === 'attack') {
-      const a = me.attack, A = ATTACKS[a.type];
-      if (this.combo && a.resolved && a.t >= A.total + a.extra - 0.13) {
-        const c = this.combo;
+      const a = me.attack;
+      if (this.combo && a.resolved && a.t >= a.tot + a.extra - 0.13) {
+        const type = P.key === 'guard' && chance(this.readGuard() + 0.2) ? 'do' : this.combo.type;
         this.combo = null;
-        const D = d - approachV * leadTime(c.type);
-        if (strikeScore(c.type, false, D) >= 0.75) strike(c.type, false, 0, 'combo', false);
-        else if (strikeScore(c.type, true, D) >= 0.75) strike(c.type, true, 0, 'combo', false);
+        const D = d - approachV * leadTime(type);
+        if (!reach) return;
+        if (strikeScore(type, false, D) >= 0.75) strike(type, false, aimSide(), 'combo', false);
+        else if (strikeScore(type, true, D) >= 0.75) strike(type, true, aimSide(), 'combo', false);
       }
       return;
     }
     if (!me.actionable) return;
 
-    // 2) 막기·피하기 — 상대가 칼을 드는 것을 (반사 지연 뒤에) 봄
+    // 2) 상대가 칼을 드는 것을 (반사 지연 뒤에) 봄 — 머리·손목은 막거나 받아허리, 허리는 막을 수 없으니 먼저 치거나 물러남
     if (R.atk && !R.atk.res && R.atk.id !== this.reacted) {
       this.reacted = R.atk.id;
       if ((R.x - me.x) * f < 3.0) {
-        if (chance(L.dodge * S.dodge)) {
-          me.guard = { type: this.guess(R.atk.type), t: 0, dur: 0.45 };
-        } else if (chance(L.dodge * 0.5)) {
-          this.evadeT = 0.3;
-          this.evadeBack = backRoom > 1.3 && chance(0.6);
-          this.sideDir = me.z > 1.5 ? -1 : me.z < -1.5 ? 1 : (chance(0.5) ? 1 : -1);
-        }
+        // 상대 칼이 닿기까지 남은 시간 (눈대중)
+        const left = ATTACKS[R.atk.type].impact - (R.atk.t + this.clock - R.t) + rand(-1, 1) * L.precision * 0.15;
+        if (R.atk.type === 'do') {
+          me.guard = null;   // 막아 봐야 허리가 더 열릴 뿐
+          if (chance(L.dodge * S.dodge * 1.2)) {
+            const o = this.best(d, 'su_do');
+            if (o && reach && !o.back && o.score >= 0.7 && ATTACKS[o.type].impact < left - 0.03) { strike(o.type, false, aimSide(), 'vsdo', false); return; }
+            evade(chance(0.75));
+          }
+        } else if (chance(L.dodge * S.dodge)) {
+          const kaeshi = clamp(0.12 * (S.kaeshi || 1) * (0.6 + this.lv * 0.25), 0, 0.75);
+          if (left > CONFIG.GUARD.ready + 0.02 && chance(kaeshi)) { strike('do', false, 0, 'kaeshi', false); return; }   // 받아허리
+          me.raiseGuard(0.5);
+          me.guard.type = R.atk.type;                            // 칼을 드는 모습을 보고 바로 그쪽으로 막음
+          me.guard.typeT = CONFIG.GUARD.switch;
+          me.guard.canPerfect = chance(0.2 + this.lv * 0.15);   // 튕겨내기는 실력이 좋을수록
+        } else if (chance(L.dodge * 0.5)) evade(chance(0.6));
       }
     }
 
@@ -213,8 +236,8 @@ class AIController {
       this.punished = R.atk.id;
       const blocked = R.atk.contact === 'deflect' || R.atk.contact === 'whiff';
       if (chance(L.punish * S.punish * (blocked ? 0.9 : 0.55))) {
-        const o = this.best(d + rand(-1, 1) * L.precision * 0.5, 'recover', false, approachV);
-        if (o) { strike(o.type, o.back, 0, 'punish'); return; }
+        const o = this.best(d + rand(-1, 1) * L.precision * 0.5, 'recover', false, approachV, me.counterT > 0 ? CONFIG.GUARD.counterAdj : 0);
+        if (o && reach) { strike(o.type, o.back, aimSide(), 'punish'); return; }
       }
     }
     if (me.guard) { go(0, 0); return; }
@@ -228,8 +251,8 @@ class AIController {
     if (approachV > 0.5 && P.st !== 'attack' && this.debanaCool <= 0 && d < 3.3) {
       this.debanaCool = 0.45;
       if (chance(L.debana * S.debana * 0.4)) {
-        const o = this.best(d + rand(-1, 1) * L.precision * 0.6, 'fwd', false, approachV);
-        if (o && o.score >= 0.8) { strike(o.type, o.back, leadSide(), 'debana'); return; }
+        const o = this.best(d + rand(-1, 1) * L.precision * 0.6, P.key === 'guard' && chance(this.readGuard()) ? 'guard' : 'fwd', false, approachV);
+        if (o && reach && o.score >= 0.8) { strike(o.type, o.back, aimSide(), 'debana'); return; }
       }
     }
 
@@ -238,7 +261,7 @@ class AIController {
       this.closeT += dt;
       if (this.closeT > 0.35 && chance(L.hiki * dt * 1.6)) {
         const o = this.best(d, P.key, true, approachV);
-        if (o && o.score >= 0.6) { strike(o.type, true, 0, 'hiki'); this.closeT = 0; return; }
+        if (o && o.score >= 0.6) { strike(o.type, true, aimSide(), 'hiki'); this.closeT = 0; return; }
       }
     } else this.closeT = 0;
 
@@ -252,9 +275,12 @@ class AIController {
         this.hold = chance(0.15 + this.lv * 0.17);
         const cornered = backRoom < 1.1 ? 2.2 : 1;
         if (chance(L.aggression * S.aggr * 0.04 * cornered)) {
-          this.plan = this.makePlan();
+          this.plan = this.makePlan(P.key);
           this.mode = 'press';
           this.modeT = 0;
+        } else if (d < 2.7 && chance(L.dodge * S.dodge * 0.15)) {
+          me.raiseGuard(rand(0.4, 0.9));   // 상대가 칠 거리에 있으면 가끔 칼을 들어 기다림 — 대신 허리가 열림
+          me.guard.canPerfect = false;
         } else if (chance(L.feint * 0.12)) {
           this.mode = 'feint';
           this.modeT = 0;
@@ -269,8 +295,13 @@ class AIController {
 
     let ax = 0;
     if (this.mode === 'press' && this.plan) {
-      const pl = this.plan;
-      if (d - approachV * leadTime(pl.type) + pl.noise <= pl.launch) { strike(pl.type, false, leadSide(), 'press'); return; }
+      let pl = this.plan;
+      // 다가가는데 상대가 칼을 들어 막고 있으면 허리로 바꿈 (실력이 좋을수록 잘 알아챔)
+      if (P.key === 'guard' && pl.type !== 'do' && !pl.sawGuard) {
+        pl.sawGuard = true;
+        if (chance(this.readGuard())) pl = this.plan = this.makePlan('guard', true);
+      }
+      if (reach && d - approachV * leadTime(pl.type) + pl.noise <= pl.launch) { strike(pl.type, false, aimSide(), 'press'); return; }
       if (d < 1.3) this.mode = 'hover';
       // 세메 — 멀면 다가가고, 거리 가까이에서는 조금씩 밀고 들어감
       ax = d > pl.launch + 0.45 || this.modeT % 0.36 < 0.16 ? 1 : 0;

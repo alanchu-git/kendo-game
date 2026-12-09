@@ -10,7 +10,11 @@ const TIPS = [
   '4초 넘게 몸을 붙이고 있으면 주심이 \'헤어져\'를 선언합니다.',
   '막혔다면 바로 다른 부위로 이어 치세요. 머리를 막으면 허리가 열립니다.',
   '앞으로 들어오는 상대는 머리·손목이 크게 열립니다. 기다렸다 치는 것도 기술.',
-  '허리(L)는 상대가 칼을 들어 올릴 때 제대로 들어갑니다.',
+  '막기(Space)로는 허리를 못 막습니다. 칼을 들고 버티는 상대에게는 허리(L)!',
+  '상대가 머리·손목을 치는 순간 L — 받아서 허리를 베는 받아허리.',
+  '막아 낸 직후 바로 치면 받아치기 — 발구름 거리가 저절로 맞습니다.',
+  '상대 칼이 닿기 직전에 Space를 누르면 튕겨내기. 상대가 크게 무너집니다.',
+  '막기만 하면 NPC가 알아채고 허리를 노립니다. 막기와 공격을 섞으세요.',
   '가만히 겨누고 있는 상대는 빈틈이 적습니다. 완벽한 거리로만 뚫을 수 있어요.',
 ];
 
@@ -223,7 +227,7 @@ const TitleScene = {
     drawFighter(ctx, this.cam, this.fR);
     brushText(ctx, '선수 이름', 640, 397, 17, { weight: 'normal', color: '#5a4630' });
     for (const b of this.buttons) drawButton(ctx, Object.assign({ active: b.id === Game.color }, b), hitBtn(b, Game.mouse.x, Game.mouse.y));
-    brushText(ctx, 'A·D 앞뒤 이동   W·S 옆걸음   J 손목   K 머리   L 허리', 640, 646, 19, { weight: 'normal' });
+    brushText(ctx, 'A·D 앞뒤 이동   W·S 옆걸음   J 손목   K 머리   L 허리   Space 막기', 640, 646, 19, { weight: 'normal' });
     brushText(ctx, '두 판을 먼저 따면 승리 · 지면 처음부터 · 실제 검도 경기 규칙 바탕', 640, 676, 15, { weight: 'normal', color: '#5a4630' });
     const best = Game.best >= ROUND_NAMES.length ? `우승 ${Game.titles}회` : Game.best >= 1 ? `${ROUND_NAMES[Game.best]} 진출` : '아직 없음';
     brushText(ctx, `최고 기록 — ${best}`, W - 24, 32, 18, { align: 'right', weight: 'normal', color: '#5a4630' });

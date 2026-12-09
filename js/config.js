@@ -28,6 +28,14 @@ const CONFIG = {
 
   // ── 판정: 타격 점수(0~1) → 깃발을 드는 심판 수 ──
   FLAG: { three: 0.80, two: 0.52, one: 0.30 },
+
+  // ── 막기 (Space를 누르고 있는 동안) ──
+  //  ready   : 칼을 들어 막는 자세가 되기까지
+  //  switch  : 상대가 치는 부위(머리·손목)로 칼이 자동으로 옮겨 가는 시간
+  //  perfect : 누른 지 이 시간 안에 막으면 튕겨내기 — 상대가 stagger초 더 무너짐
+  //  moveMul : 막는 동안 발놀림 속도 배수
+  //  counter : 막아 낸 뒤 이 시간 안에 치면 받아치기 — 발구름 거리가 counterAdj(m)만큼 더 넉넉하게 저절로 맞춰짐
+  GUARD: { ready: 0.06, switch: 0.06, perfect: 0.22, stagger: 0.34, moveMul: 0.55, counter: 0.5, counterAdj: 0.55 },
 };
 
 /*
@@ -80,8 +88,16 @@ const TARGETS = {
 const ATTACKS = {
   kote: { startup: 0.10, impact: 0.18, total: 0.52, lungeStart: 0.05, lunge: 0.45, adj: 0.18, hiki: -0.40, ideal: 1.76, perfectTol: 0.09, validTol: 0.24, follow: 0.22 },
   men:  { startup: 0.14, impact: 0.24, total: 0.62, lungeStart: 0.07, lunge: 0.75, adj: 0.22, hiki: -0.45, ideal: 1.40, perfectTol: 0.09, validTol: 0.24, follow: 0.38 },
-  do:   { startup: 0.17, impact: 0.29, total: 0.72, lungeStart: 0.09, lunge: 0.62, adj: 0.18, hiki: -0.40, ideal: 1.36, perfectTol: 0.09, validTol: 0.24, follow: 0.42 },
+  do:   { startup: 0.17, impact: 0.29, total: 0.72, lungeStart: 0.09, lunge: 0.62, adj: 0.18, hiki: -0.40, ideal: 1.36, perfectTol: 0.09, validTol: 0.24, follow: 0.42, alignTol: 0.22 },
 };
+// alignTol: 옆으로 이만큼 어긋나도 제대로 맞음 (없으면 0.12). 허리는 옆으로 베므로 넉넉함. 여기에 0.28을 더한 것보다 어긋나면 헛침
+
+/*
+ * 받아허리 — 상대가 머리·손목을 치는 중에 L: 칼을 들어 받아 막고, 손목을 돌려 허리를 옆으로 벤 뒤 빠져나감
+ *  받는 동안(최대 recvMax초) 머리·손목은 막혀 있고, 상대 칼을 받은 순간 cut초 뒤에 허리를 벰
+ *  허리를 치는 기술이라 막기로는 막을 수 없음
+ */
+const KAESHI = { recvMax: 0.30, cut: 0.12, after: 0.50, lunge: 0.15, adj: 0.35, hiki: -0.30, ideal: 1.20, perfectTol: 0.12, validTol: 0.30, follow: 0.55, alignTol: 0.30 };
 
 /*
  * 빈틈 — 맞는 사람이 무엇을 하고 있었는지에 따라 각 부위가 얼마나 열려 있는지 (0~1)
@@ -102,10 +118,10 @@ const OPENNESS = {
   act_do:   { kote: 0.85, men: 0.95, do: 0.55 },
   recover:  { kote: 0.88, men: 0.92, do: 0.88 },
   stun:     { kote: 0.90, men: 0.95, do: 0.90 },
-  // 막기(NPC만): 막은 부위는 0(막힘), 대신 다른 부위가 열림
-  guard_men:  { kote: 0.80, men: 0.00, do: 1.00 },
-  guard_kote: { kote: 0.00, men: 0.88, do: 0.70 },
-  guard_do:   { kote: 0.80, men: 0.92, do: 0.00 },
+  // 막기: 손목·머리는 칼이 자동으로 옮겨 가 막음(0). 손을 들어 막는 동안 허리는 활짝 열림 — 허리는 막을 수 없음
+  guard:    { kote: 0.00, men: 0.00, do: 1.00 },
+  // 받아허리로 상대 칼을 받는 중
+  kaeshi:   { kote: 0.00, men: 0.00, do: 0.90 },
 };
 
 /* NPC 난이도 — 16강, 8강, 4강, 결승 */
@@ -116,12 +132,12 @@ const AI_LEVELS = [
   { reaction: 0.19, aggression: 0.95, precision: 0.06, dodge: 0.45, punish: 0.85, debana: 0.65, feint: 0.45, hiki: 0.45, speed: 1.04, hover: 2.70 },
 ];
 
-/* NPC 특기 */
+/* NPC 특기 — kaeshi: 받아허리를 쓰는 정도 */
 const AI_STYLES = {
-  '머리':     { waza: { men: 0.62, kote: 0.28, do: 0.10 }, aggr: 1.10, debana: 1.00, punish: 1.00, dodge: 1.00 },
-  '손목':     { waza: { men: 0.30, kote: 0.60, do: 0.10 }, aggr: 1.00, debana: 1.20, punish: 1.00, dodge: 1.00 },
-  '허리':     { waza: { men: 0.35, kote: 0.20, do: 0.45 }, aggr: 0.90, debana: 1.10, punish: 1.10, dodge: 1.10 },
-  '받아치기': { waza: { men: 0.45, kote: 0.35, do: 0.20 }, aggr: 0.70, debana: 1.35, punish: 1.30, dodge: 1.25 },
+  '머리':     { waza: { men: 0.62, kote: 0.28, do: 0.10 }, aggr: 1.10, debana: 1.00, punish: 1.00, dodge: 1.00, kaeshi: 0.7 },
+  '손목':     { waza: { men: 0.30, kote: 0.60, do: 0.10 }, aggr: 1.00, debana: 1.20, punish: 1.00, dodge: 1.00, kaeshi: 0.7 },
+  '허리':     { waza: { men: 0.45, kote: 0.30, do: 0.25 }, aggr: 0.90, debana: 1.10, punish: 1.10, dodge: 1.00, kaeshi: 2.2 },
+  '받아치기': { waza: { men: 0.45, kote: 0.35, do: 0.20 }, aggr: 0.70, debana: 1.35, punish: 1.30, dodge: 1.25, kaeshi: 1.5 },
 };
 
 /* 색 */
