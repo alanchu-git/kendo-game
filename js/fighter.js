@@ -9,14 +9,30 @@
  *      오른쪽을 보는 선수는 오른쪽이 카메라 쪽, 왼쪽을 보는 선수는 오른쪽이 카메라 반대쪽
  *  grip 칼자루 끝에서 그 손까지, free 다른 손을 칼에서 뗀 정도, rhx·rhy 뗀 손 위치
  *      (중단·상단은 오른손 — free 0이면 코등이 쪽을 쥠. 이도류는 짧은 칼을 쥔 왼손)
- *  s2 이도류의 짧은 칼 각도 (왼손에 쥠 — 이도류 선수만 그림)
+ *  s2 이도류의 짧은 칼 각도 (왼손에 쥠 — 이도류 선수만 그림), grip2 짧은 칼 자루 끝에서 그 손까지
+ *  lfree 칼자루 끝 손(lh)도 칼에서 뗀 정도, lfx·lfy 뗀 손 위치 — 그동안 lhx·lhy는 칼에서 손이 쥐던 자리를 뜻함
+ *      (발도 때 왼손은 허리에 남고 오른손이 칼을 뽑음. 이도류 예법에서는 큰 칼을 쥐지 않은 오른손)
  */
 const YAW_DROP = 0.22;   // 칼이 카메라 쪽(옆)을 향할 때 아래로 보이는 정도
 
 const BASE_POSE = {
   hipX: 0, hipY: 0.93, lean: 0.03, head: 0, front: 0.21, back: -0.17, heel: 0.55, heelF: 0,
   lhx: 0.30, lhy: 1.05, sword: 0.30, yaw: 0, grip: 0.04, free: 0, rhx: 0.06, rhy: 0.97, s2: 0.30,
+  grip2: 0.05, lfree: 0, lfx: 0.04, lfy: 0.86,
 };
+
+/*
+ * 시합 앞뒤 예법 (검도 시합·심판 규칙)
+ *  시작: 제도로 서로 례 → 대도 → 세 걸음 나아가 개시선에서 발도하며 존거 → '시작'
+ *  끝: 개시선에서 존거해 납도 → 일어나 대도로 작게 다섯 걸음 물러남 → 제도로 서로 례
+ *  제도는 왼손에 코등이 바로 밑을 쥐고 팔을 내린 자세, 대도는 그 왼손을 허리뼈에 댄 자세. 둘 다 칼자루가 앞, 칼끝이 뒤.
+ *  칼끝이 뒤를 향한 것을 yaw SHEATH(뒤에서 조금 왼쪽 바깥)로 나타내서, 뽑고 꽂을 때 칼끝이 몸 왼쪽으로 돌아 나오고 들어감
+ */
+const SHEATH = -2.8;
+const TG = 0.29;     // 칼집에 든 듯 쥘 때 칼자루 끝에서 왼손까지 — 코등이 바로 밑 (자루 길이 0.268)
+const TG2 = 0.19;    // 짧은 칼도 같은 식 (자루 길이 0.17)
+const STAND = { hipY: 0.95, lean: 0, front: 0.07, back: -0.07, heel: 0, heelF: 0 };
+const SONKYO = { hipY: 0.52, lean: 0.03, front: 0.14, back: -0.02, heel: 1, heelF: 1 };   // 존거 — 오른발을 조금 앞에, 발끝으로 앉음
 const POSE_KEYS = Object.keys(BASE_POSE);
 const mkPose = (o) => Object.assign({}, BASE_POSE, o);
 
@@ -36,9 +52,23 @@ const POSES = {
   doHit:   mkPose({ hipY: 0.88, lean: 0.16, head: 0.05, front: 0.46, back: -0.14, heel: 0.9, lhx: 0.55, lhy: 1.30, sword: -0.22, yaw: -0.18 }),
   // 받아허리 — 칼을 비스듬히 들어 상대 칼을 받음
   kaeshiRecv: mkPose({ hipY: 0.92, lean: -0.03, head: -0.05, front: 0.24, back: -0.16, heel: 0.6, lhx: 0.20, lhy: 1.56, sword: 0.62, yaw: 0.3 }),
-  sageto:  mkPose({ hipY: 0.95, lean: 0, front: 0.07, back: -0.07, heel: 0, lhx: 0.02, lhy: 0.98, sword: -0.75, grip: 0.27, free: 1, rhx: 0.06, rhy: 0.95 }), // 칼을 내려 든 자세
-  bow:     mkPose({ hipY: 0.95, lean: 0.36, head: 0.14, front: 0.07, back: -0.07, heel: 0, lhx: 0.12, lhy: 0.99, sword: -0.75, grip: 0.27, free: 1, rhx: 0.16, rhy: 0.96 }), // 례
-  sonkyo:  mkPose({ hipY: 0.52, lean: 0.03, front: 0.14, back: -0.02, heel: 1, heelF: 1, lhx: 0.30, lhy: 0.80, sword: 0.32 }), // 존거
+  // ── 예법 (위 설명) ──
+  sageto:  mkPose({ ...STAND, lhx: 0.0, lhy: 0.84, sword: -0.99, yaw: SHEATH, grip: TG, free: 1, rhx: 0.04, rhy: 0.84 }),     // 제도
+  bow:     mkPose({ ...STAND, lean: 0.26, head: 0.12, lhx: 0.08, lhy: 0.85, sword: -0.99, yaw: SHEATH, grip: TG, free: 1, rhx: 0.12, rhy: 0.85 }), // 서서 하는 례 (15°)
+  taito:   mkPose({ ...STAND, lhx: 0.03, lhy: 0.97, sword: -0.38, yaw: SHEATH, grip: TG, free: 1, rhx: 0.04, rhy: 0.84, lfx: 0.03, lfy: 0.97 }), // 대도 — 오른손은 허벅지 옆
+  // 발도 — 왼발을 끌어 붙이며 오른손으로 코등이 밑을 아래에서 쥐고(battoGrip), 왼손(칼집 자리)에서 칼을 비스듬히 위로
+  // 뽑아내며 앉기 시작해(battoPull), 칼끝이 빠지면 몸 왼쪽으로 돌려 앞으로 가져오고(battoSwing), 왼손이 칼자루 끝을 쥐며 존거(sonkyo)
+  battoGrip:  mkPose({ hipY: 0.93, lean: 0.02, front: 0.12, back: 0.0, heel: 0.3, lhx: 0.03, lhy: 0.97, sword: -0.38, yaw: SHEATH, grip: TG, lfree: 1, lfx: 0.03, lfy: 0.97 }),
+  battoPull:  mkPose({ hipY: 0.85, lean: 0.03, front: 0.13, back: -0.005, heel: 0.55, heelF: 0.35, lhx: 0.31, lhy: 0.94, sword: -0.18, yaw: SHEATH, grip: TG, lfree: 1, lfx: 0.03, lfy: 0.89 }),
+  battoSwing: mkPose({ hipY: 0.68, lean: 0.03, front: 0.14, back: -0.015, heel: 0.85, heelF: 0.75, lhx: 0.40, lhy: 0.92, sword: 0.12, yaw: -1.35, grip: TG, lfree: 1, lfx: 0.03, lfy: 0.74 }),
+  sonkyo:  mkPose({ ...SONKYO, lhx: 0.30, lhy: 0.80, sword: 0.32 }),                                                                // 존거
+  // 납도 — 존거한 채 왼손을 떼어 왼허리로 가져가고(notoFree), 오른손이 칼끝을 몸 왼쪽으로 돌려 뒤로 보내(notoSwing),
+  // 칼끝을 왼손(칼집 자리)에 넣어(notoInsert) 코등이가 닿을 때까지 밀어 넣으면 왼손이 받아 쥠(notoHip). 오른손은 무릎 위로(sonkyoTaito)
+  notoFree:   mkPose({ ...SONKYO, lhx: 0.466, lhy: 0.855, sword: 0.30, grip: 0.215, lfree: 1, lfx: 0.04, lfy: 0.58 }),
+  notoSwing:  mkPose({ ...SONKYO, lhx: 0.36, lhy: 0.74, sword: 0.02, yaw: -1.6, grip: 0.215, lfree: 1, lfx: 0.04, lfy: 0.58 }),
+  notoInsert: mkPose({ ...SONKYO, lhx: 0.24, lhy: 0.63, sword: -0.22, yaw: SHEATH, grip: TG, lfree: 1, lfx: 0.04, lfy: 0.58 }),
+  notoHip:    mkPose({ ...SONKYO, lhx: 0.04, lhy: 0.58, sword: -0.30, yaw: SHEATH, grip: TG, lfx: 0.04, lfy: 0.58 }),
+  sonkyoTaito: mkPose({ ...SONKYO, lhx: 0.04, lhy: 0.58, sword: -0.30, yaw: SHEATH, grip: TG, free: 1, rhx: 0.16, rhy: 0.60, lfx: 0.04, lfy: 0.58 }),
   hitMen:  mkPose({ lean: -0.10, head: -0.30, lhx: 0.26, lhy: 1.14, sword: 0.50 }),
   hitBody: mkPose({ lean: 0.14, head: 0.12, lhx: 0.26, lhy: 1.02, sword: 0.12 }),
   hitKote: mkPose({ lean: 0.02, head: 0.02, lhx: 0.20, lhy: 0.98, sword: 0.05 }),
@@ -70,13 +100,51 @@ const GUARD_POSE = { men: 'guardMen', kote: 'guardKote' };
  */
 const NITO_HAND = { free: 1, rhx: 0.32, rhy: 1.12, s2: 0.30 };
 const NITO_EXTRA = {
-  sageto: { s2: -1.15 },   // 짧은 칼도 내려 듦 (짧은 칼을 쥔 왼손은 원래 칼에서 떨어져 있음)
-  bow:    { s2: -0.90 },
   sonkyo: { free: 1, rhx: 0.22, rhy: 0.90, s2: 0.55 },
   hitMen: { free: 1, rhx: 0.24, rhy: 1.10, s2: 0.60 },
   doUp:   { free: 1, rhx: 0.30, rhy: 1.18, s2: 0.40 },
   doMid:  { free: 1, rhx: 0.28, rhy: 1.22, s2: 0.55 },
   doHit:  { free: 1, rhx: 0.30, rhy: 1.24, s2: 0.45 },
+};
+/*
+ * 이도류 예법 — 두 칼을 함께 왼손에 들고(제도) 함께 왼허리에 참(대도).
+ *  발도: 오른손이 짧은 칼을 뽑아 왼손에 건네고(nbGripShort·nbShort), 왼손 곁의 긴 칼 자루를 쥐어(nbGripLong)
+ *        비스듬히 위로 뽑아내며(nbPull) 몸 왼쪽으로 돌려 앞으로 가져와(nbSwing) 존거
+ *  납도: 긴 칼을 먼저 몸 왼쪽으로 돌려(nnSwing) 칼끝을 왼손에 넣어 밀어 넣고(nnInsert·nnHip),
+ *        짧은 칼을 오른손으로 받아(nnTakeShort) 아래로 돌려(nnShortMid) 왼허리에 꽂음(nnShortHip)
+ *  포즈의 lh 자리가 오른손·긴 칼, rh 자리가 왼손·짧은 칼. 오른손이 긴 칼을 놓은 동안(lfree) lhx·lhy는 왼손이 긴 칼을 쥔 자리
+ */
+const NITO_CEREMONY = {
+  sageto: { ...STAND, lhx: 0.0, lhy: 0.84, sword: -0.99, yaw: SHEATH, grip: TG, lfree: 1, lfx: 0.04, lfy: 0.84, free: 1, rhx: 0.0, rhy: 0.84, s2: -2.2, grip2: TG2 },
+  bow: { ...STAND, lean: 0.26, head: 0.12, lhx: 0.08, lhy: 0.85, sword: -0.99, yaw: SHEATH, grip: TG, lfree: 1, lfx: 0.12, lfy: 0.85, free: 1, rhx: 0.08, rhy: 0.85, s2: -2.2, grip2: TG2 },
+  taito: { ...STAND, lhx: 0.03, lhy: 0.97, sword: -0.38, yaw: SHEATH, grip: TG, lfree: 1, lfx: 0.04, lfy: 0.84, free: 1, rhx: 0.03, rhy: 0.97, s2: -2.75, grip2: TG2 },
+  nbGripShort: { hipY: 0.93, lean: 0.02, front: 0.12, back: 0.0, heel: 0.3, lhx: 0.03, lhy: 0.97, sword: -0.38, yaw: SHEATH, grip: TG, lfree: 1, lfx: 0.095, lfy: 1.0, free: 1, rhx: 0.03, rhy: 0.97, s2: -2.75, grip2: TG2 },
+  nbShort: { hipY: 0.86, lean: 0.03, front: 0.13, back: -0.005, heel: 0.5, heelF: 0.3, lhx: 0.10, lhy: 0.90, sword: -0.38, yaw: SHEATH, grip: TG, lfree: 1, lfx: 0.17, lfy: 0.93, free: 1, rhx: 0.10, rhy: 0.90, s2: 0.4 },
+  nbGripLong: { hipY: 0.80, lean: 0.03, front: 0.14, back: -0.01, heel: 0.65, heelF: 0.45, lhx: 0.32, lhy: 0.93, sword: -0.38, yaw: SHEATH, lfx: 0.32, lfy: 0.93, free: 1, rhx: 0.10, rhy: 0.84, s2: 0.45 },
+  nbPull: { hipY: 0.74, lean: 0.03, front: 0.14, back: -0.015, heel: 0.75, heelF: 0.6, lhx: 0.50, lhy: 0.88, sword: -0.18, yaw: SHEATH, free: 1, rhx: 0.10, rhy: 0.80, s2: 0.5 },
+  nbSwing: { hipY: 0.62, lean: 0.03, front: 0.14, back: -0.02, heel: 0.9, heelF: 0.8, lhx: 0.42, lhy: 0.90, sword: 0.12, yaw: -1.35, free: 1, rhx: 0.18, rhy: 0.86, s2: 0.55 },
+  nnSwing: { ...SONKYO, lhx: 0.36, lhy: 0.72, sword: 0.0, yaw: -1.6, free: 1, rhx: 0.08, rhy: 0.64, s2: 0.1 },
+  nnInsert: { ...SONKYO, lhx: 0.44, lhy: 0.69, sword: -0.22, yaw: SHEATH, free: 1, rhx: 0.04, rhy: 0.60, s2: -0.3 },
+  nnHip: { ...SONKYO, lhx: 0.26, lhy: 0.69, sword: -0.38, yaw: SHEATH, lfx: 0.26, lfy: 0.69, free: 1, rhx: 0.04, rhy: 0.60, s2: -0.5 },
+  nnTakeShort: { ...SONKYO, lhx: 0.04, lhy: 0.60, sword: -0.38, yaw: SHEATH, grip: TG, lfree: 1, lfx: 0.09, lfy: 0.57, free: 1, rhx: 0.04, rhy: 0.60, s2: -0.5 },
+  nnShortMid: { ...SONKYO, lhx: 0.04, lhy: 0.60, sword: -0.38, yaw: SHEATH, grip: TG, lfree: 1, lfx: 0.05, lfy: 0.68, free: 1, rhx: 0.05, rhy: 0.61, s2: -1.6, grip2: 0.12 },
+  nnShortHip: { ...SONKYO, lhx: 0.04, lhy: 0.60, sword: -0.38, yaw: SHEATH, grip: TG, lfree: 1, lfx: 0.14, lfy: 0.64, free: 1, rhx: 0.04, rhy: 0.60, s2: -2.75, grip2: TG2 },
+  sonkyoTaito: { ...SONKYO, lhx: 0.04, lhy: 0.60, sword: -0.38, yaw: SHEATH, grip: TG, lfree: 1, lfx: 0.16, lfy: 0.60, free: 1, rhx: 0.04, rhy: 0.60, s2: -2.75, grip2: TG2 },
+};
+/*
+ * 정해진 순서로 이어지는 동작 — [포즈 이름, 걸리는 초, 빠르기]
+ *  빠르기: 'in' 점점 빠르게, 'out' 점점 느리게, 'lin' 같은 빠르기, 없으면 천천히 시작해 천천히 멈춤
+ *  batto 발도하며 존거, noto 존거한 채 납도, rise 대도한 채 천천히 일어섬
+ */
+const MOTIONS = {
+  batto: [['battoGrip', 0.3], ['battoPull', 0.35, 'in'], ['battoSwing', 0.35, 'lin'], ['sonkyo', 0.45, 'out']],
+  noto: [['notoFree', 0.3], ['notoSwing', 0.35, 'in'], ['notoInsert', 0.25, 'lin'], ['notoHip', 0.25, 'out'], ['sonkyoTaito', 0.25]],
+  rise: [['taito', 0.7]],
+};
+const NITO_MOTIONS = {
+  batto: [['nbGripShort', 0.3], ['nbShort', 0.45], ['nbGripLong', 0.3], ['nbPull', 0.3, 'in'], ['nbSwing', 0.3, 'lin'], ['sonkyo', 0.45, 'out']],
+  noto: [['nnSwing', 0.35, 'in'], ['nnInsert', 0.25, 'lin'], ['nnHip', 0.25, 'out'], ['nnTakeShort', 0.3], ['nnShortMid', 0.25, 'in'], ['nnShortHip', 0.25, 'out'], ['sonkyoTaito', 0.25]],
+  rise: [['taito', 0.7]],
 };
 const STANCE_POSES = (() => {
   const J = { idle: 'jodan', menUp: 'jodanUp', koteUp: 'jodanUp', menHit: 'jodanMenHit', koteHit: 'jodanKoteHit' };
@@ -88,6 +156,7 @@ const STANCE_POSES = (() => {
   const nito = {};
   for (const k in POSES) nito[k] = mkPose(Object.assign({}, POSES[k], NITO_EXTRA[k] || NITO_HAND));
   for (const k in N) nito[k] = POSES[N[k]];
+  for (const k in NITO_CEREMONY) nito[k] = mkPose(NITO_CEREMONY[k]);
   return { chudan, jodan, nito };
 })();
 
@@ -116,6 +185,7 @@ class Fighter {
     this.input = emptyInput();
     this.pose = mkPose({});
     this.scriptPose = null;
+    this.motion = null;                // 정해진 순서로 이어지는 동작 (발도·납도) { keys, i, t, from }
     this.walkPhase = 0;
     this.breath = Math.random() * 6;
     this.ribbon = Math.random() * 6;
@@ -165,12 +235,36 @@ class Fighter {
   }
 
   setScripted(on, pose) {
+    this.motion = null;
     this.state = on ? 'scripted' : 'idle';
     this.scriptPose = on ? (pose || 'chudan') : null;
     this.attack = null;
     this.buffer = null;
     this.guard = null;
     this.vx = 0; this.vz = 0;
+  }
+
+  /* 정해진 순서로 이어지는 동작 (MOTIONS) — 시작하고, 다 하는 데 걸리는 초를 돌려줌. 끝나면 마지막 포즈에 머묾 */
+  motionKeys(name) { return (this.stance === 'nito' ? NITO_MOTIONS : MOTIONS)[name]; }
+  motionTime(name) { return this.motionKeys(name).reduce((s, k) => s + k[1], 0); }
+  playMotion(name) {
+    const keys = this.motionKeys(name);
+    this.setScripted(true, keys[keys.length - 1][0]);
+    this.motion = { keys, i: 0, t: 0, from: Object.assign({}, this.pose) };
+    return this.motionTime(name);
+  }
+  motionPose(dt) {
+    const m = this.motion;
+    m.t += dt;
+    while (m.i < m.keys.length && m.t >= m.keys[m.i][1]) {
+      m.t -= m.keys[m.i][1];
+      m.from = this.P(m.keys[m.i][0]);
+      m.i++;
+    }
+    if (m.i >= m.keys.length) { this.motion = null; return this.P(this.scriptPose); }
+    const [name, dur, ease] = m.keys[m.i];
+    const e = ease === 'in' ? easeIn : ease === 'out' ? easeOut : ease === 'lin' ? (x) => x : easeInOut;
+    return lerpPose(m.from, this.P(name), e(clamp(m.t / dur, 0, 1)));
   }
 
   stun(type) {
@@ -393,6 +487,7 @@ class Fighter {
     if (this.state === 'attack') { this.pose = this.attackPose(opp); return; }
     let target, k = 0.3;
     if (this.state === 'stun') { target = this.stunPose; k = 0.4; }
+    else if (this.motion) { target = this.motionPose(dt); k = 1; }
     else if (this.scriptPose) { target = this.P(this.scriptPose); k = 0.1; }
     else if (this.guard) { target = this.P(GUARD_POSE[this.guard.type] || 'guardMen'); k = 0.5; }
     else target = this.poses.idle;

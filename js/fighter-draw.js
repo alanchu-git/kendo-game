@@ -28,17 +28,21 @@ function solvePose(P, facing = 1) {
   // yaw는 선수의 오른쪽이 + — 오른쪽을 보는 선수는 오른쪽이 카메라 쪽, 왼쪽을 보는 선수는 카메라 반대쪽
   const yaw = (P.yaw || 0) * facing, cs = Math.cos(P.sword);
   const dir = { x: cs * Math.cos(yaw), y: Math.sin(P.sword) - YAW_DROP * Math.sin(yaw) * cs };
-  const lh = { x: P.lhx, y: P.lhy };
-  const pommel = { x: lh.x - dir.x * P.grip, y: lh.y - dir.y * P.grip };
+  // lhx·lhy는 칼에서 손이 쥐는 자리. lfree면 그 손은 칼에서 떨어져 lfx·lfy로 감 (발도·납도 때 허리에 남는 왼손 등)
+  const hold = { x: P.lhx, y: P.lhy };
+  const pommel = { x: hold.x - dir.x * P.grip, y: hold.y - dir.y * P.grip };
+  const lf = P.lfree || 0;
+  const lh = lf ? { x: lerp(hold.x, P.lfx, lf), y: lerp(hold.y, P.lfy, lf) } : hold;
   const along = (t) => ({ x: pommel.x + dir.x * t, y: pommel.y + dir.y * t });
   const rhGrip = along(0.215);
   const rh = { x: lerp(rhGrip.x, P.rhx, P.free), y: lerp(rhGrip.y, P.rhy, P.free) };
   const hipF = { x: hip.x + 0.03, y: hip.y }, hipB = { x: hip.x - 0.03, y: hip.y };
   const fAnkle = { x: P.front, y: 0.075 + P.heelF * 0.08 };
   const bAnkle = { x: P.back, y: 0.075 + P.heel * 0.08 };
-  // 이도류 짧은 칼 — 왼손(rh 자리)이 자루 끝 가까이를 쥠
+  // 이도류 짧은 칼 — 왼손(rh 자리)이 자루 끝에서 grip2만큼 떨어진 곳을 쥠 (겨눌 때는 자루 끝 가까이, 허리에 찰 때는 코등이 밑)
   const dir2 = { x: Math.cos(P.s2), y: Math.sin(P.s2) };
-  const pommel2 = { x: rh.x - dir2.x * 0.05, y: rh.y - dir2.y * 0.05 };
+  const g2 = P.grip2 == null ? 0.05 : P.grip2;
+  const pommel2 = { x: rh.x - dir2.x * g2, y: rh.y - dir2.y * g2 };
   return {
     hip, shoulder, neck, head, headAng, lean: P.lean, dir, pommel, lh, rh, dir2, pommel2,
     tsuba: along(SHINAI.tsuka), tip: along(SHINAI.len),
@@ -510,8 +514,11 @@ const FighterArt = (() => {
     const rArm = nito ? mainArm : otherArm, lArm = nito ? otherArm : mainArm;
     const farArm = nearRight ? lArm : rArm, nearArm = nearRight ? rArm : lArm;
     // 이도류 짧은 칼은 왼손에 — 왼손이 카메라 쪽(왼쪽을 보는 선수)이면 몸 앞에, 아니면 몸 뒤에 그림
+    // 큰 칼도 허리에 차거나 왼손에 내려 들어 칼끝이 뒤로 가 있으면(yaw가 크게 −) 몸 왼쪽에 있음 — 오른쪽을 보는 선수는 몸 뒤에 그림
+    const swordBack = nearRight && (f.pose.yaw || 0) < -1.4;
 
     ribbon(ctx, J, C, f);
+    if (swordBack) shinai(ctx, J.pommel, J.dir);
     leg(ctx, farLeg.hip, farLeg.knee, farLeg.ankle, farLeg.heel, C, true);
     if (nito && nearRight) shinai(ctx, J.pommel2, J.dir2, SHORT);
     sleeve(ctx, J.shoulder, farArm.elbow, C, true);
@@ -519,7 +526,7 @@ const FighterArt = (() => {
     leg(ctx, nearLeg.hip, nearLeg.knee, nearLeg.ankle, nearLeg.heel, C, false);
     torso(ctx, J, C, look);
     men(ctx, J, look, f);
-    shinai(ctx, J.pommel, J.dir);
+    if (!swordBack) shinai(ctx, J.pommel, J.dir);
     if (nito && !nearRight) shinai(ctx, J.pommel2, J.dir2, SHORT);
     sleeve(ctx, J.shoulder, nearArm.elbow, C, false);
     kote(ctx, nearArm.elbow, nearArm.hand, false);

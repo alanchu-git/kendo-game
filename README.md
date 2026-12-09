@@ -132,6 +132,13 @@ NPC도 같은 규칙을 따릅니다. 높은 회전의 NPC일수록 막고 있�
 - 몸을 붙인 채 4초가 지나면 '헤어져'를 선고합니다.
 - 심판 구호: 시작, 중지, 계속, 두판째, 승부, 승, 연장 시작, 헤어져, 반칙 ○번, 상쇄. 유효타는 부위 이름(머리·손목·허리)으로 선고합니다.
 
+**시작과 끝 예법**
+- 시작: 제도(왼손에 죽도를 내려 듦)로 서로 례 → 대도(그 손을 왼허리에 댐) → 세 걸음 나아가 개시선에서 발도하며 존거 → '시작'
+- 발도: 오른손으로 코등이 밑을 아래에서 쥐고 비스듬히 위로 뽑아, 칼끝을 몸 왼쪽으로 돌려 앞으로 가져오며 앉습니다.
+- 끝: 개시선에서 존거한 채 납도 → 대도로 천천히 일어나 작게 다섯 걸음 물러남 → 제도로 서로 례
+- 이도류: 두 칼을 함께 왼손에 들고 허리에 찹니다. 발도는 짧은 칼을 먼저 뽑아 왼손에 쥐고 나서 긴 칼을, 납도는 긴 칼을 먼저 꽂고 짧은 칼을 오른손으로 받아 꽂습니다.
+- 아무 키나 누르거나 화면을 누르면 건너뜁니다.
+
 ### 게임에 맞게 바꾼 점
 
 - **심판기 색**: 공식 규칙은 홍기·백기이지만, 도복 색에 맞춰 청기·백기를 씁니다. `js/config.js`의 `SIDE`에서 홍기로 바꿀 수 있습니다.
@@ -200,7 +207,7 @@ js/touch.js         휴대폰 터치 조작 (이동 막대, 기술 버튼, 전�
 js/audio.js         효과음·배경음 합성
 js/camera.js        원근 카메라
 js/stage.js         경기장, 관중, 현수막
-js/fighter.js       선수 움직임과 공격, 자세(중단·상단·이도류)별 포즈
+js/fighter.js       선수 움직임과 공격, 자세(중단·상단·이도류)별 포즈, 시합 앞뒤 예법 동작(발도·납도)
 js/fighter-draw.js  선수 그리기 (호구, 도복, 죽도, 이도류 짧은 칼)
 js/referee.js       심판 세 명과 깃발
 js/ai.js            NPC 인공지능
@@ -219,3 +226,5 @@ tools/stamp.js      올리기 전에 실행 — index.html의 js·css 주소에 
 - [검도 경기·심판 규칙 (2023, PDF)](https://www.kumdo.org/bbs/download.php?bo_table=kumdo_rule&wr_id=63&no=1)
 - [국제검도연맹(FIK) 시합·심판 규칙](https://www.kendo-fik.org/wp-content/uploads/2021/08/Regulations-of-Kendo-Shiai-and-Shinpan_Jul2021_j.pdf)
 - [한국민족문화대백과사전 — 검도](https://encykorea.aks.ac.kr/Article/E0002065)
+- [文部科学省『剣道指導の手引』 제3장 — 제도·대도·존거·발도·납도](https://www.mext.go.jp/a_menu/sports/jyujitsu/__icsFiles/afieldfile/2011/05/24/1306064_02.pdf)
+- [전일본검도연맹 시합·심판 운영 요령 — 이도류 발도·납도 순서](https://www.kendo.or.jp/wp/wp-content/uploads/2026/04/AJKF-Kendo-Shiai-Shinpan-Operational-Guide-revision_nito.pdf)

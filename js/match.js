@@ -74,6 +74,8 @@ class Match {
   }
   say(text, o = {}) { this.callShow = { text, t: 0, dur: o.dur || 1.4, side: o.side || null, big: !!o.big }; }
   posture(name) { for (const f of this.fighters) f.setScripted(true, name); }
+  motion(name) { for (const f of this.fighters) f.playMotion(name); }                        // 발도·납도처럼 정해진 순서로 이어지는 동작
+  motionTime(name) { return Math.max(...this.fighters.map((f) => f.motionTime(name))); }   // 두 선수 모두 마치는 데 걸리는 초 (이도류가 더 김)
   walkTo(xAbs, z, dur) {
     this.walks = this.fighters.map((f) => ({ f, x0: f.x, z0: f.z, x1: (f === this.left ? -1 : 1) * xAbs, z1: z, t: 0, dur }));
   }
@@ -119,13 +121,14 @@ class Match {
     this.refs.follow(this, true);
     this.refs.lower();
     Sound.play('match');
+    // 제도로 서로 례 → 대도 → 세 걸음 나아가 개시선에서 발도하며 존거 → 시작
     this.seq([
-      [1.1, () => this.posture('bow')],                    // 서로 례
+      [1.1, () => this.posture('bow')],
       [1.0, () => this.posture('sageto')],
-      [0.5, () => this.walkTo(CONFIG.START_X, 0, 1.5)],    // 세 걸음 나아가며
-      [1.0, () => this.posture('chudan')],                 // 칼을 뽑아
-      [0.7, () => this.posture('sonkyo')],                 // 존거
-      [1.3, () => this.begin(CALLS.start)],
+      [0.6, () => this.posture('taito')],
+      [0.5, () => this.walkTo(CONFIG.START_X, 0, 1.5)],
+      [1.45, () => this.motion('batto')],
+      [this.motionTime('batto') + 0.6, () => this.begin(CALLS.start)],
     ]);
   }
 
@@ -414,11 +417,14 @@ class Match {
     this.say(CALLS.win, { dur: 2.0, side: winner, big: true });
     Sound.fx.hyoshigi();
     if (this.player) Sound.jingle(winner === this.player ? 'win' : 'lose');
+    // 개시선에서 존거해 납도 → 대도한 채 천천히 일어나 작게 다섯 걸음 물러남 → 제도로 서로 례
     this.seq([
-      [1.8, () => { this.refs.lower(); this.posture('sonkyo'); }],
-      [1.1, () => this.posture('sageto')],
-      [0.5, () => this.walkTo(CONFIG.START_X + 1.9, 0, 1.3)],
-      [1.5, () => this.posture('bow')],
+      [1.6, () => { this.refs.lower(); this.posture('sonkyo'); }],
+      [0.7, () => this.motion('noto')],
+      [this.motionTime('noto') + 0.15, () => this.motion('rise')],
+      [this.motionTime('rise') + 0.2, () => this.walkTo(CONFIG.START_X + 1.9, 0, 1.6)],
+      [1.75, () => this.posture('sageto')],
+      [0.5, () => this.posture('bow')],
       [1.1, () => this.end()],
     ]);
   }
