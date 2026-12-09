@@ -10,9 +10,9 @@ const NAME_POOL = {
 };
 
 class Tournament {
-  constructor(playerName, playerColor, playerStance = 'chudan') {
+  constructor(playerName, playerColor, playerStance = 'chudan', playerDojo = '') {
     this.playerColor = playerColor;
-    this.player = { name: playerName, aff: '도전자', dan: 0, isPlayer: true, rating: 4.5, stance: playerStance };
+    this.player = { name: playerName, aff: playerDojo || '도전자', dan: 0, isPlayer: true, rating: 4.5, stance: playerStance };
     const used = new Set([playerName]);
     const npcs = [];
     while (npcs.length < 15) {

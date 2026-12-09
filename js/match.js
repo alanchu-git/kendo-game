@@ -229,7 +229,7 @@ class Match {
         if (kaeshi) def.beginKaeshiCut();   // 받아허리 — 받았으니 바로 손목을 돌려 벰
         else def.counterT = CONFIG.GUARD.counter;   // 막아 냈으니 바로 치면 받아치기
         if (J.perfect) Sound.fx.ka(undefined, 0.7);
-        if (def === this.player) this.note(def, J.perfect ? '튕겨냈다!' : kaeshi ? '받았다' : J.parried ? '짧은 칼로 막았다 — L!' : '막았다 — L!', true);
+        if (def === this.player) this.note(def, J.perfect ? '튕겨냈다!' : kaeshi ? '받았다' : (J.parried ? '짧은 칼로 막았다 — ' : '막았다 — ') + (Touch.on ? '허리!' : 'L!'), true);
       }
       this.splash(hp, J.perfect ? 10 : 5, false, true);
     }
@@ -452,8 +452,10 @@ class Match {
   // ── 한 프레임 ──
   update(dt) {
     if (this.paused) return;
+    this.forfeitArmed = false;   // 터치 기권은 일시정지 화면에서 두 번 눌러야 함
     this.time += dt;
-    const skip = Input.any('Enter', 'Space', 'KeyJ', 'KeyK', 'KeyL');
+    const skip = Input.any('Enter', 'Space', 'KeyJ', 'KeyK', 'KeyL') || this.tapped;
+    this.tapped = false;
     if (skip && this.phase === 'intro' && this.time > 0.3) {
       for (const k of ['Enter', 'Space', 'KeyJ', 'KeyK', 'KeyL']) Input.consume(k);
       this.skipIntro();
@@ -599,6 +601,7 @@ class Match {
     this.drawScoreboard(ctx);
     this.drawGauge(ctx);
     this.drawHelp(ctx);
+    Touch.draw(ctx, this);
     this.drawIntroCard(ctx);
     this.drawCall(ctx);
     if (DEBUG) this.drawDebug(ctx);
@@ -636,7 +639,7 @@ class Match {
       if (t.kind === 'kiai') {
         brushText(ctx, t.text, p.x, y, clamp(32 * p.s / 160, 22, 44), { color: '#fffaf0', stroke: '#1a1410', strokeWidth: 6, alpha: a });
       } else {
-        brushText(ctx, t.text, p.x, Math.max(158, p.y), 21, { color: '#fffaf0', stroke: t.good ? '#245c2a' : '#7a2418', strokeWidth: 6, alpha: a });
+        brushText(ctx, t.text, p.x, Math.max(158, p.y), Touch.on ? 27 : 21, { color: '#fffaf0', stroke: t.good ? '#245c2a' : '#7a2418', strokeWidth: 6, alpha: a });
       }
     }
   }
@@ -756,7 +759,8 @@ class Match {
       ctx.fillStyle = c;
       ctx.fillRect(X(a), y - 4, X(b) - X(a), 9);
     }
-    [['kote', '손목 J'], ['men', '머리 K'], ['do', '허리 L']].forEach(([type, label], i) => {
+    const keys = Touch.on ? ['', '', ''] : [' J', ' K', ' L'];
+    [['kote', '손목' + keys[0]], ['men', '머리' + keys[1]], ['do', '허리' + keys[2]]].forEach(([type, label], i) => {
       const yy = y + 15 + i * 8;
       for (const back of [true, false]) {
         const [a, b] = perfectWindow(sp(type), back);
@@ -776,14 +780,15 @@ class Match {
     ctx.fill();
     ctx.fillRect(mx - 1, y - 6, 2, 38);
     let label = d < mlo ? '근간 — 빼면서 치기 거리' : d <= mhi ? '일족일도 — 칠 거리' : '원간 — 먼 거리';
-    if (off) label = '옆으로 어긋남 — W·S로 맞추기';
-    brushText(ctx, label, clamp(mx, x0 + 70, x1 - 70), y - 27, 14, { color: off ? '#f0b85a' : '#f6ecd8', weight: 'normal' });
+    if (off) label = Touch.on ? '옆으로 어긋남 — 위아래로 맞추기' : '옆으로 어긋남 — W·S로 맞추기';
+    brushText(ctx, label, clamp(mx, x0 + 90, x1 - 90), y - 28, Touch.on ? 21 : 14, { color: off ? '#f0b85a' : '#f6ecd8', weight: 'normal' });
     brushText(ctx, '거리', x0 - 62, y + 1, 15, { color: '#cdb994', weight: 'normal' });
     ctx.restore();
   }
 
   drawHelp(ctx) {
     if (!this.player || this.ai.has(this.player)) return;
+    if (Touch.on) { this.drawTouchHelp(ctx); return; }
     ctx.save();
     ctx.globalAlpha = this.helpT < 40 ? 0.9 : 0.45;
     ctx.fillStyle = 'rgba(22,14,9,0.6)';
@@ -797,6 +802,22 @@ class Match {
     brushText(ctx, STANCES[this.player.stance].help, 28, 698, 12, sub);
     ctx.restore();
     brushText(ctx, 'Esc 일시정지 · M 소리', CONFIG.W - 18, 700, 14, { align: 'right', color: '#e9dcc0', weight: 'normal', alpha: 0.75 });
+  }
+
+  /* 터치 조작 도움말 — 왼쪽 위(점수판 아래)에 잠깐. 선수 몸을 가리지 않게 */
+  drawTouchHelp(ctx) {
+    const a = this.helpT < 40 ? 0.9 : 0.9 * clamp(1 - (this.helpT - 40) / 2, 0, 1);
+    if (a <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.fillStyle = 'rgba(22,14,9,0.6)';
+    roundRect(ctx, 14, 116, 470, 108, 8);
+    ctx.fill();
+    const o = { align: 'left', color: '#f2e6cf', weight: 'normal' };
+    brushText(ctx, '막은 직후 허리 = 받아허리 · 허리는 못 막음', 28, 140, 20, o);
+    brushText(ctx, '막대를 뒤로 당긴 채 치기 = 빼면서 치기', 28, 170, 20, o);
+    brushText(ctx, STANCES[this.player.stance].help, 28, 200, 17, Object.assign({}, o, { color: '#cdb994' }));
+    ctx.restore();
   }
 
   drawIntroCard(ctx) {
@@ -860,11 +881,32 @@ class Match {
     ctx.restore();
   }
 
+  /* 터치용 일시정지 메뉴 버튼 (그리기와 누르기가 같이 씀) */
+  pauseButtons() {
+    const cx = CONFIG.W / 2, cy = CONFIG.H / 2;
+    return [
+      { id: 'resume', x: cx - 150, y: cy - 46, w: 300, h: 58, label: '계속하기', primary: true, size: 28 },
+      { id: 'forfeit', x: cx - 150, y: cy + 26, w: 300, h: 48, label: this.forfeitArmed ? '한 번 더 누르면 기권' : '기권하고 처음으로', size: 21, active: true },
+      { id: 'sound', x: cx - 150, y: cy + 86, w: 300, h: 44, label: Sound.muted ? '소리 켜기' : '소리 끄기', size: 20 },
+    ];
+  }
+
   drawPause(ctx) {
     ctx.save();
     ctx.fillStyle = 'rgba(14,9,5,0.62)';
     ctx.fillRect(0, 0, CONFIG.W, CONFIG.H);
     const cx = CONFIG.W / 2, cy = CONFIG.H / 2;
+    if (Touch.on) {
+      ctx.save();
+      roundRect(ctx, cx - 260, cy - 160, 520, 320, 14);
+      ctx.clip();
+      paperFill(ctx, cx - 260, cy - 160, 520, 320);
+      ctx.restore();
+      brushText(ctx, '일시정지', cx, cy - 98, 52);
+      for (const b of this.pauseButtons()) drawButton(ctx, b, hitBtn(b, Game.mouse.x, Game.mouse.y));
+      ctx.restore();
+      return;
+    }
     ctx.save();
     roundRect(ctx, cx - 260, cy - 130, 520, 260, 14);
     ctx.clip();

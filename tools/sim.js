@@ -27,7 +27,7 @@ const fakeCtx = new Proxy({}, {
 global.fakeCtx = fakeCtx;
 global.document = { getElementById: () => null, createElement: () => ({ getContext: () => fakeCtx, width: 0, height: 0 }), addEventListener() {} };
 
-const files = ['config', 'util', 'input', 'audio', 'camera', 'stage', 'fighter', 'fighter-draw', 'referee', 'ai', 'match', 'tournament', 'screens'];
+const files = ['config', 'util', 'input', 'touch', 'audio', 'camera', 'stage', 'fighter', 'fighter-draw', 'referee', 'ai', 'match', 'tournament', 'screens'];
 for (const f of files) vm.runInThisContext(fs.readFileSync(path.join(root, 'js', f + '.js'), 'utf8'), { filename: f + '.js' });
 
 vm.runInThisContext(`

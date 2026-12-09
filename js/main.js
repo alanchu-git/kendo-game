@@ -1,6 +1,7 @@
 'use strict';
 /*
- * 시작 — 화면 크기 맞춤, 고정 간격(1/60초) 게임 루프, 마우스, 시험용 주소 옵션
+ * 시작 — 화면 크기 맞춤, 고정 간격(1/60초) 게임 루프, 마우스·터치, 시험용 주소 옵션
+ *  ?touch=1  터치 조작을 늘 보임 (0이면 늘 숨김, 없으면 기기에 따라 저절로)
  *  ?auto=1   플레이어도 NPC가 조종 (전체 흐름 자동 시험)
  *  ?speed=4  게임 속도 배수 (시험용)
  *  ?debug    판정 수치 표시
@@ -21,7 +22,9 @@
     holder.style.width = cw + 'px';
     holder.style.height = ch + 'px';
     View.scale = cw / CONFIG.W;
-    NameBox.layout();
+    for (const b of TEXT_BOXES) b.layout();
+    // 휴대폰을 세로로 들면 '가로로 돌려 주세요'가 덮으므로 시합은 멈춤
+    if (Touch.portrait() && Game.scene === MatchScene) MatchScene.pause();
   }
   addEventListener('resize', resize);
   resize();
@@ -30,6 +33,7 @@
     const r = canvas.getBoundingClientRect();
     return { x: ((e.clientX - r.left) / r.width) * CONFIG.W, y: ((e.clientY - r.top) / r.height) * CONFIG.H };
   };
+  Touch.init(canvas, toLogical);
   canvas.addEventListener('pointermove', (e) => {
     const p = toLogical(e);
     Game.mouse.x = p.x;
@@ -37,13 +41,23 @@
   });
   canvas.addEventListener('pointerdown', (e) => {
     const p = toLogical(e);
+    Game.mouse.x = p.x;
+    Game.mouse.y = p.y;
+    if (e.pointerType === 'mouse') Game.click(p.x, p.y);
+  });
+  // 손가락·펜은 뗄 때 누른 것으로 침 — 휴대폰 브라우저는 소리·전체 화면을 손을 뗄 때만 허락함
+  canvas.addEventListener('pointerup', (e) => {
+    if (e.pointerType === 'mouse') return;
+    const p = toLogical(e);
+    Game.mouse.x = Game.mouse.y = -1;
     Game.click(p.x, p.y);
   });
+  canvas.addEventListener('pointercancel', () => { Game.mouse.x = Game.mouse.y = -1; });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && Game.scene === MatchScene) MatchScene.pause();
   });
 
-  NameBox.init();
+  for (const b of TEXT_BOXES) b.init();
   Game.go(TitleScene);
 
   let last = performance.now(), acc = 0;
@@ -67,5 +81,5 @@
   requestAnimationFrame(frame);
 
   // 시험·디버그용
-  window.KG = { Game, Input, Sound, get match() { return Game.scene && Game.scene.match; } };
+  window.KG = { Game, Input, Sound, Touch, get match() { return Game.scene && Game.scene.match; } };
 })();
