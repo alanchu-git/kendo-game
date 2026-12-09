@@ -10,9 +10,9 @@ const NAME_POOL = {
 };
 
 class Tournament {
-  constructor(playerName, playerColor) {
+  constructor(playerName, playerColor, playerStance = 'chudan') {
     this.playerColor = playerColor;
-    this.player = { name: playerName, aff: '도전자', dan: 0, isPlayer: true, rating: 4.5 };
+    this.player = { name: playerName, aff: '도전자', dan: 0, isPlayer: true, rating: 4.5, stance: playerStance };
     const used = new Set([playerName]);
     const npcs = [];
     while (npcs.length < 15) {
@@ -24,6 +24,7 @@ class Tournament {
         name, dan,
         aff: `${pick(NAME_POOL.region)} ${pick(NAME_POOL.hall)}검도관`,
         style: pick(Object.keys(AI_STYLES)),
+        stance: weighted(STANCE_ODDS),   // 대부분 중단, 가끔 상단·이도류
         look: pick(LOOKS.options),
         rating: dan + rand(-0.8, 0.8),
       });

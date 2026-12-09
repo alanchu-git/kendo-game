@@ -2,7 +2,10 @@
 /* 선수 그리기 — 옆모습. 하카마·도복, 호구(면·갑·갑상·호완·갑상), 죽도, 표식 끈 */
 
 const BODY = { upper: 0.30, fore: 0.30, thigh: 0.47, shin: 0.47 };
-const SHINAI = { len: 1.18, tsuka: 0.27 };   // 죽도 전체 길이, 자루 길이 (m)
+/* 죽도 — 길이·자루 끝·끝 가죽 시작·중간 끈·마디 위치 (칼자루 끝에서 m), 코등이 반지름, 굵기 배수
+   SHORT는 이도류의 짧은 칼 (대한검도회 규정 62cm 이하) */
+const SHINAI = { len: 1.18, tsuka: 0.268, saki: 1.125, naka: 0.86, nodes: [0.52, 0.78], tsuba: 0.046, w: 1 };
+const SHORT = { len: 0.62, tsuka: 0.17, saki: 0.575, naka: 0.45, nodes: [0.33], tsuba: 0.036, w: 0.9 };
 
 /* 두 마디 역운동학 — 팔꿈치·무릎 위치. bend +1 반시계(무릎 앞), -1 시계(팔꿈치 아래) */
 function ik(a, b, l1, l2, bend) {
@@ -32,8 +35,11 @@ function solvePose(P) {
   const hipF = { x: hip.x + 0.03, y: hip.y }, hipB = { x: hip.x - 0.03, y: hip.y };
   const fAnkle = { x: P.front, y: 0.075 + P.heelF * 0.08 };
   const bAnkle = { x: P.back, y: 0.075 + P.heel * 0.08 };
+  // 이도류 짧은 칼 — 오른손이 자루 끝 가까이를 쥠
+  const dir2 = { x: Math.cos(P.s2), y: Math.sin(P.s2) };
+  const pommel2 = { x: rh.x - dir2.x * 0.05, y: rh.y - dir2.y * 0.05 };
   return {
-    hip, shoulder, neck, head, headAng, lean: P.lean, dir, pommel, lh, rh,
+    hip, shoulder, neck, head, headAng, lean: P.lean, dir, pommel, lh, rh, dir2, pommel2,
     tsuba: along(SHINAI.tsuka), tip: along(SHINAI.len),
     lElbow: ik(shoulder, lh, BODY.upper, BODY.fore, -1),
     rElbow: ik(shoulder, rh, BODY.upper, BODY.fore, -1),
@@ -397,49 +403,50 @@ const FighterArt = (() => {
     ctx.restore();
   }
 
-  /* 죽도 */
-  function shinai(ctx, J) {
-    const d = J.dir, dl = Math.hypot(d.x, d.y) || 1;
+  /* 죽도 — pommel 자루 끝, d 방향, S 치수(SHINAI 또는 이도류 짧은 칼 SHORT) */
+  function shinai(ctx, pommel, d, S = SHINAI) {
+    const dl = Math.hypot(d.x, d.y) || 1;
     const n = { x: -d.y / dl, y: d.x / dl };   // 굵기는 칼이 짧아 보여도 그대로
-    const at = (t, w) => ({ x: J.pommel.x + d.x * t + n.x * w, y: J.pommel.y + d.y * t + n.y * w });
+    const at = (t, w) => ({ x: pommel.x + d.x * t + n.x * w * S.w, y: pommel.y + d.y * t + n.y * w * S.w });
+    const tk = S.tsuka, end = S.saki + 0.005, len = S.len;
     // 자루(쓰카)
     ctx.fillStyle = COLORS.tsuka;
-    shape(ctx, [at(0, 0.016), at(0.268, 0.0165), at(0.268, -0.0165), at(0, -0.016)]);
+    shape(ctx, [at(0, 0.016), at(tk, 0.0165), at(tk, -0.0165), at(0, -0.016)]);
     ctx.fill();
     ctx.fillStyle = 'rgba(0,0,0,0.13)';
-    shape(ctx, [at(0, -0.004), at(0.268, -0.004), at(0.268, -0.0165), at(0, -0.016)]);
+    shape(ctx, [at(0, -0.004), at(tk, -0.004), at(tk, -0.0165), at(0, -0.016)]);
     ctx.fill();
     ctx.fillStyle = '#d6cfbf';
     shape(ctx, [at(-0.008, 0.015), at(0.012, 0.0165), at(0.012, -0.0165), at(-0.008, -0.015)]);
     ctx.fill();
     // 대나무
     ctx.fillStyle = COLORS.bamboo;
-    shape(ctx, [at(0.27, 0.0145), at(1.13, 0.0108), at(1.13, -0.0108), at(0.27, -0.0145)]);
+    shape(ctx, [at(tk + 0.002, 0.0145), at(end, 0.0108), at(end, -0.0108), at(tk + 0.002, -0.0145)]);
     ctx.fill();
     ctx.fillStyle = COLORS.bambooShade;
-    shape(ctx, [at(0.27, -0.002), at(1.13, -0.0015), at(1.13, -0.0108), at(0.27, -0.0145)]);
+    shape(ctx, [at(tk + 0.002, -0.002), at(end, -0.0015), at(end, -0.0108), at(tk + 0.002, -0.0145)]);
     ctx.fill();
     ctx.strokeStyle = 'rgba(120,90,40,0.55)';
     ctx.lineWidth = 0.004;
-    for (const t of [0.52, 0.78]) seg(ctx, at(t, 0.013), at(t, -0.013));
+    for (const t of S.nodes) seg(ctx, at(t, 0.013), at(t, -0.013));
     // 중간 가죽 끈(나카유이)
     ctx.fillStyle = '#efe9da';
-    shape(ctx, [at(0.86, 0.0135), at(0.885, 0.0135), at(0.885, -0.0135), at(0.86, -0.0135)]);
+    shape(ctx, [at(S.naka, 0.0135), at(S.naka + 0.025, 0.0135), at(S.naka + 0.025, -0.0135), at(S.naka, -0.0135)]);
     ctx.fill();
     // 끝 가죽(사키가와)
     ctx.fillStyle = '#f3efe4';
-    shape(ctx, [at(1.125, 0.0118), at(1.177, 0.0112), at(1.18, 0), at(1.177, -0.0112), at(1.125, -0.0118)]);
+    shape(ctx, [at(S.saki, 0.0118), at(len - 0.003, 0.0112), at(len, 0), at(len - 0.003, -0.0112), at(S.saki, -0.0118)]);
     ctx.fill();
     // 등줄(쓰루)
     ctx.strokeStyle = '#4a3020';
     ctx.lineWidth = 0.0045;
-    seg(ctx, at(1.125, 0.012), at(0.06, 0.0175));
+    seg(ctx, at(S.saki, 0.012), at(0.06, 0.0175));
     // 코등이(쓰바)와 멈추개
     ctx.fillStyle = COLORS.tsuba;
-    shape(ctx, [at(0.262, 0.046), at(0.276, 0.046), at(0.276, -0.046), at(0.262, -0.046)]);
+    shape(ctx, [at(tk - 0.006, S.tsuba), at(tk + 0.008, S.tsuba), at(tk + 0.008, -S.tsuba), at(tk - 0.006, -S.tsuba)]);
     ctx.fill();
     ctx.fillStyle = '#3a2a22';
-    shape(ctx, [at(0.276, 0.02), at(0.29, 0.018), at(0.29, -0.018), at(0.276, -0.02)]);
+    shape(ctx, [at(tk + 0.008, 0.02), at(tk + 0.022, 0.018), at(tk + 0.022, -0.018), at(tk + 0.008, -0.02)]);
     ctx.fill();
   }
 
@@ -489,21 +496,27 @@ const FighterArt = (() => {
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     // 오른쪽을 보는 선수는 오른쪽 몸(앞발·오른손)이 카메라 쪽, 왼쪽을 보면 반대
+    // 상단은 왼발이 앞 — 앞발이 반대쪽이 됨
     const nearRight = F > 0;
+    const frontNear = nearRight !== (f.stance === 'jodan');
     const front = { hip: J.hipF, knee: J.fKnee, ankle: J.fAnkle, heel: J.heelF };
     const back = { hip: J.hipB, knee: J.bKnee, ankle: J.bAnkle, heel: J.heel };
-    const farLeg = nearRight ? back : front, nearLeg = nearRight ? front : back;
+    const farLeg = frontNear ? back : front, nearLeg = frontNear ? front : back;
     const rArm = { elbow: J.rElbow, hand: J.rh }, lArm = { elbow: J.lElbow, hand: J.lh };
     const farArm = nearRight ? lArm : rArm, nearArm = nearRight ? rArm : lArm;
+    // 이도류 짧은 칼은 오른손에 — 오른손이 카메라 쪽이면 몸 앞에, 아니면 몸 뒤에 그림
+    const nito = f.stance === 'nito';
 
     ribbon(ctx, J, C, f);
     leg(ctx, farLeg.hip, farLeg.knee, farLeg.ankle, farLeg.heel, C, true);
+    if (nito && !nearRight) shinai(ctx, J.pommel2, J.dir2, SHORT);
     sleeve(ctx, J.shoulder, farArm.elbow, C, true);
     kote(ctx, farArm.elbow, farArm.hand, true);
     leg(ctx, nearLeg.hip, nearLeg.knee, nearLeg.ankle, nearLeg.heel, C, false);
     torso(ctx, J, C, look);
     men(ctx, J, look, f);
-    shinai(ctx, J);
+    shinai(ctx, J.pommel, J.dir);
+    if (nito && nearRight) shinai(ctx, J.pommel2, J.dir2, SHORT);
     sleeve(ctx, J.shoulder, nearArm.elbow, C, false);
     kote(ctx, nearArm.elbow, nearArm.hand, false);
     ctx.restore();

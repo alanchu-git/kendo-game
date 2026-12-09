@@ -35,7 +35,8 @@ const CONFIG = {
   //  perfect : 누른 지 이 시간 안에 막으면 튕겨내기 — 상대가 stagger초 더 무너짐
   //  moveMul : 막는 동안 발놀림 속도 배수
   //  counter : 막아 낸 뒤 이 시간 안에 치면 받아치기 — 발구름 거리가 counterAdj(m)만큼 더 넉넉하게 저절로 맞춰짐
-  GUARD: { ready: 0.06, switch: 0.06, perfect: 0.22, stagger: 0.34, moveMul: 0.55, counter: 0.5, counterAdj: 0.55 },
+  //            이때 L이면 받아허리 (이미 상대 칼을 받았으니 바로 허리를 벰)
+  GUARD:{ ready: 0.06, switch: 0.06, perfect: 0.22, stagger: 0.34, moveMul: 0.55, counter: 0.5, counterAdj: 0.55 },
 };
 
 /*
@@ -93,8 +94,9 @@ const ATTACKS = {
 // alignTol: 옆으로 이만큼 어긋나도 제대로 맞음 (없으면 0.12). 허리는 옆으로 베므로 넉넉함. 여기에 0.28을 더한 것보다 어긋나면 헛침
 
 /*
- * 받아허리 — 상대가 머리·손목을 치는 중에 L: 칼을 들어 받아 막고, 손목을 돌려 허리를 옆으로 벤 뒤 빠져나감
- *  받는 동안(최대 recvMax초) 머리·손목은 막혀 있고, 상대 칼을 받은 순간 cut초 뒤에 허리를 벰
+ * 받아허리 — 상대 머리·손목을 받아 막고, 손목을 돌려 허리를 옆으로 벤 뒤 빠져나감. 두 가지로 나감
+ *  1) 막아 낸 직후(GUARD.counter초 안에) L — Space로 막고 '딱' 소리가 나면 L. 바로 cut초 뒤에 허리를 벰
+ *  2) 상대가 머리·손목을 치는 중에 L — 받는 동안(최대 recvMax초) 머리·손목은 막혀 있고, 상대 칼을 받은 순간 cut초 뒤에 벰
  *  허리를 치는 기술이라 막기로는 막을 수 없음
  */
 const KAESHI = { recvMax: 0.30, cut: 0.12, after: 0.50, lunge: 0.15, adj: 0.35, hiki: -0.30, ideal: 1.20, perfectTol: 0.12, validTol: 0.30, follow: 0.55, alignTol: 0.30 };
@@ -123,6 +125,64 @@ const OPENNESS = {
   // 받아허리로 상대 칼을 받는 중
   kaeshi:   { kote: 0.00, men: 0.00, do: 0.90 },
 };
+
+/* 타격 부위가 있는 곳 — 몸 중심에서 상대 쪽으로 x, 높이 y (m). 자세에 따라 STANCES의 target이 대신함 */
+const TARGET_AT = { men: { x: 0.05, y: 1.72 }, kote: { x: 0.47, y: 1.10 }, do: { x: 0.08, y: 1.13 } };
+
+/*
+ * 자세(카마에) — 플레이어는 제목 화면에서 고르고, NPC는 대회마다 정해짐
+ *  attacks : 이 자세에서 치는 기술 — ATTACKS에서 바뀌는 값만 적음. power는 판정 점수에 곱함(한 손 타격은 조금 약함)
+ *  open    : 이 자세로 서 있거나 움직이는 동안(STANCE_KEYS) 각 부위가 열린 정도에 곱하는 값
+ *  parry   : 서 있거나 움직이는 동안 칼끝(이도류는 짧은 칼)에 걸려 막히는 타격 — 거리·옆 맞춤 점수가 이 값보다 낮으면 걸림
+ *            block이면 막아 낸 것으로 침: 막은 쪽이 바로 받아치기·받아허리를 할 수 있음
+ *  target  : 타격 부위가 옮겨 간 곳 (상단은 왼손을 머리 위로 들고 있어 손목이 높고 몸 가까이에 있음)
+ *  guardBoth: 막기(Space)로 머리와 손목을 한꺼번에 막음 (칼이 두 자루라 옮겨 갈 필요가 없음)
+ */
+const STANCES = {
+  chudan: {
+    name: '중단', short: '중단',
+    desc: '칼끝으로 중심을 지키는 기본 자세 — 어설픈 머리·손목은 칼끝에 걸림',
+    help: '중단 — 가만히 겨누면 어설픈 머리·손목은 칼끝에 걸림',
+    open: { kote: 1, men: 1, do: 1 },
+    parry: { keys: ['idle'], kote: 0.72, men: 0.72 },
+    attacks: {},
+  },
+  jodan: {
+    name: '상단', short: '상단',
+    desc: '칼을 머리 위로 들고 먼 거리에서 한 손으로 빠르게 침 — 대신 손목·허리가 열림',
+    help: '상단 — 먼 거리에서 한 손으로 빠르게 침 · 손목·허리가 열림',
+    open: { kote: 1.30, men: 0.90, do: 1.25 },
+    parry: null,
+    target: { kote: { x: 0.20, y: 1.92 } },
+    attacks: {
+      men:  { startup: 0.07, impact: 0.19, total: 0.68, lungeStart: 0.04, lunge: 0.85, ideal: 1.70, power: 0.95 },   // 한 손 머리
+      kote: { startup: 0.06, impact: 0.16, total: 0.60, lungeStart: 0.04, lunge: 0.50, ideal: 2.00, power: 0.92 },   // 한 손 손목
+      do:   { startup: 0.12, impact: 0.25 },                                                                        // 이미 든 칼로 허리
+    },
+  },
+  nito: {
+    name: '이도류', short: '이도',
+    desc: '짧은 칼은 막기만 하고 득점은 긴 칼로만 — 머리·손목은 짧은 칼이 걸어 막지만 허리가 활짝 열림',
+    help: '이도류 — 짧은 칼이 막고 득점은 긴 칼로만 · 허리가 열림',
+    open: { kote: 0.90, men: 0.85, do: 1.40 },
+    parry: { keys: ['idle', 'close', 'fwd', 'back', 'side'], kote: 0.92, men: 0.85, block: true },
+    guardBoth: true,
+    attacks: {
+      men:  { startup: 0.08, impact: 0.21, total: 0.70, lungeStart: 0.05, lunge: 0.75, ideal: 1.62, power: 0.90, follow: 0.30 },
+      kote: { startup: 0.07, impact: 0.18, total: 0.62, lungeStart: 0.05, lunge: 0.45, ideal: 1.92, power: 0.90 },
+      do:   { startup: 0.15, impact: 0.28, total: 0.78, lunge: 0.55, ideal: 1.40, power: 0.90 },
+    },
+  },
+};
+const STANCE_KEYS = new Set(['idle', 'close', 'fwd', 'back', 'side']);
+/* 자세별 기술 수치 — STANCE_ATTACKS.jodan.men 처럼 씀 */
+const STANCE_ATTACKS = {};
+for (const s in STANCES) {
+  STANCE_ATTACKS[s] = {};
+  for (const t in ATTACKS) STANCE_ATTACKS[s][t] = Object.assign({}, ATTACKS[t], STANCES[s].attacks[t] || {});
+}
+/* NPC 자세가 나오는 비율 */
+const STANCE_ODDS = { chudan: 0.66, jodan: 0.22, nito: 0.12 };
 
 /* NPC 난이도 — 16강, 8강, 4강, 결승 */
 const AI_LEVELS = [

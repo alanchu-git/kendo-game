@@ -1,5 +1,5 @@
 'use strict';
-/* 선수 — 자세(포즈), 발놀림, 막기, 공격(머리·손목·허리, 받아허리) */
+/* 선수 — 자세(포즈, 중단·상단·이도류), 발놀림, 막기, 공격(머리·손목·허리, 받아허리) */
 
 /*
  * 자세: 선수 기준 미터 좌표 (x: 앞쪽 +, y: 위쪽 +, 발 사이 바닥이 원점)
@@ -7,12 +7,13 @@
  *  lhx·lhy 왼손(칼자루 끝을 쥔 손) 위치, sword 죽도 각도(라디안, 앞 수평 0, 위 +)
  *  yaw 죽도를 옆으로 돌린 정도(라디안, 0이면 옆모습 평면 안) — 허리 횡베기처럼 칼이 옆으로 누울 때
  *  grip 칼자루 끝에서 왼손까지, free 오른손을 칼에서 뗀 정도, rhx·rhy 뗀 오른손 위치
+ *  s2 이도류의 짧은 칼 각도 (오른손에 쥠 — 이도류 선수만 그림)
  */
 const YAW_DROP = 0.22;   // 칼이 카메라 쪽(옆)을 향할 때 아래로 보이는 정도
 
 const BASE_POSE = {
   hipX: 0, hipY: 0.93, lean: 0.03, head: 0, front: 0.21, back: -0.17, heel: 0.55, heelF: 0,
-  lhx: 0.30, lhy: 1.05, sword: 0.30, yaw: 0, grip: 0.04, free: 0, rhx: 0.06, rhy: 0.97,
+  lhx: 0.30, lhy: 1.05, sword: 0.30, yaw: 0, grip: 0.04, free: 0, rhx: 0.06, rhy: 0.97, s2: 0.30,
 };
 const POSE_KEYS = Object.keys(BASE_POSE);
 const mkPose = (o) => Object.assign({}, BASE_POSE, o);
@@ -39,8 +40,51 @@ const POSES = {
   // 막기 — 칼이 상대가 치는 부위로 자동으로 옮겨 감 (허리는 막지 못함)
   guardMen:  mkPose({ lean: -0.04, head: -0.06, lhx: 0.22, lhy: 1.60, sword: 0.30, yaw: 0.35 }),  // 칼을 머리 위로 비스듬히 들어 머리를 막음
   guardKote: mkPose({ lean: 0.0, lhx: 0.14, lhy: 1.02, sword: 0.95, yaw: -0.25 }),              // 손을 당기고 칼끝을 세워 손목을 가림
+  // 상단 — 왼손을 이마 앞 위로 들고 칼끝을 뒤로 비스듬히 세움. 이미 칼을 들고 있으니 조금만 더 젖혔다가(jodanUp) 침
+  jodan:   mkPose({ hipY: 0.93, lean: 0.0, front: 0.22, back: -0.18, heel: 0.6, lhx: 0.26, lhy: 1.80, sword: 2.25, yaw: 0.12 }),
+  jodanUp: mkPose({ hipY: 0.94, lean: -0.02, front: 0.24, back: -0.17, heel: 0.65, lhx: 0.22, lhy: 1.84, sword: 2.45, yaw: 0.10 }),
+  // 한 손 머리·손목 — 왼팔을 쭉 뻗어 멀리까지 닿게 하고, 오른손은 허리로 당김
+  jodanMenHit:  mkPose({ hipY: 0.88, lean: 0.16, head: 0.05, front: 0.52, back: -0.12, heel: 0.95, lhx: 0.60, lhy: 1.56, sword: 0.20, free: 1, rhx: -0.02, rhy: 1.00 }),
+  jodanKoteHit: mkPose({ hipY: 0.89, lean: 0.12, head: 0.04, front: 0.45, back: -0.12, heel: 0.9, lhx: 0.56, lhy: 1.32, sword: -0.08, free: 1, rhx: -0.02, rhy: 1.00 }),
+  // 이도류 — 왼손 긴 칼은 상단, 오른손 짧은 칼(s2)은 칼끝을 상대 목에 겨눔
+  nito:    mkPose({ hipY: 0.93, lean: 0.02, front: 0.21, back: -0.17, heel: 0.55, lhx: 0.24, lhy: 1.80, sword: 2.25, yaw: 0.12, free: 1, rhx: 0.32, rhy: 1.12, s2: 0.30 }),
+  nitoUp:  mkPose({ hipY: 0.94, lean: -0.01, front: 0.24, back: -0.17, heel: 0.65, lhx: 0.20, lhy: 1.84, sword: 2.45, yaw: 0.10, free: 1, rhx: 0.30, rhy: 1.14, s2: 0.35 }),
+  nitoMenHit:  mkPose({ hipY: 0.88, lean: 0.16, head: 0.05, front: 0.52, back: -0.12, heel: 0.95, lhx: 0.60, lhy: 1.56, sword: 0.20, free: 1, rhx: 0.36, rhy: 1.14, s2: 0.15 }),
+  nitoKoteHit: mkPose({ hipY: 0.89, lean: 0.12, head: 0.04, front: 0.45, back: -0.12, heel: 0.9, lhx: 0.56, lhy: 1.32, sword: -0.08, free: 1, rhx: 0.34, rhy: 1.08, s2: 0.05 }),
+  // 이도류 막기 — 짧은 칼을 머리 위로 들어 머리를, 긴 칼을 세워 손목을 함께 막음
+  nitoGuard: mkPose({ lean: -0.02, head: -0.04, lhx: 0.16, lhy: 1.08, sword: 1.05, yaw: -0.2, free: 1, rhx: 0.24, rhy: 1.70, s2: 0.25 }),
+  // 이도류 받아허리 — 짧은 칼로 받고 긴 칼은 허리를 벨 준비
+  nitoRecv:  mkPose({ hipY: 0.92, lean: -0.03, head: -0.05, front: 0.24, back: -0.16, heel: 0.6, lhx: 0.12, lhy: 1.56, sword: 1.90, yaw: 0.9, free: 1, rhx: 0.22, rhy: 1.66, s2: 0.35 }),
 };
 const GUARD_POSE = { men: 'guardMen', kote: 'guardKote' };
+
+/*
+ * 자세별 포즈 — STANCE_POSES[자세][이름]. idle은 시합 중 겨누는 자세
+ *  상단: 겨눔·치기만 다름 (시합 전후 걸어 다닐 때는 중단)
+ *  이도류: 모든 포즈에서 오른손이 짧은 칼을 쥠
+ */
+const NITO_HAND = { free: 1, rhx: 0.32, rhy: 1.12, s2: 0.30 };
+const NITO_EXTRA = {
+  sageto: { s2: -1.15 },   // 짧은 칼도 내려 듦 (오른손은 원래 칼에서 떨어져 있음)
+  bow:    { s2: -0.90 },
+  sonkyo: { free: 1, rhx: 0.22, rhy: 0.90, s2: 0.55 },
+  hitMen: { free: 1, rhx: 0.24, rhy: 1.10, s2: 0.60 },
+  doUp:   { free: 1, rhx: 0.30, rhy: 1.18, s2: 0.40 },
+  doMid:  { free: 1, rhx: 0.28, rhy: 1.22, s2: 0.55 },
+  doHit:  { free: 1, rhx: 0.30, rhy: 1.24, s2: 0.45 },
+};
+const STANCE_POSES = (() => {
+  const J = { idle: 'jodan', menUp: 'jodanUp', koteUp: 'jodanUp', menHit: 'jodanMenHit', koteHit: 'jodanKoteHit' };
+  const N = { idle: 'nito', chudan: 'nito', menUp: 'nitoUp', koteUp: 'nitoUp', menHit: 'nitoMenHit', koteHit: 'nitoKoteHit',
+    guardMen: 'nitoGuard', guardKote: 'nitoGuard', kaeshiRecv: 'nitoRecv' };
+  const chudan = Object.assign({ idle: POSES.chudan }, POSES);
+  const jodan = Object.assign({}, POSES);
+  for (const k in J) jodan[k] = POSES[J[k]];
+  const nito = {};
+  for (const k in POSES) nito[k] = mkPose(Object.assign({}, POSES[k], NITO_EXTRA[k] || NITO_HAND));
+  for (const k in N) nito[k] = POSES[N[k]];
+  return { chudan, jodan, nito };
+})();
 
 function lerpPose(a, b, t, out = {}) {
   for (const k of POSE_KEYS) out[k] = a[k] + (b[k] - a[k]) * t;
@@ -56,6 +100,8 @@ class Fighter {
     this.isPlayer = !!o.isPlayer;
     this.look = o.look || LOOKS.player;
     this.speedMul = o.speedMul || 1;
+    this.stance = STANCES[o.stance] ? o.stance : 'chudan';   // 'chudan' | 'jodan' | 'nito'
+    this.poses = STANCE_POSES[this.stance];
     this.x = 0; this.z = 0; this.vx = 0; this.vz = 0;
     this.facing = 1;
     this.state = 'idle';               // idle | move | attack | stun | scripted
@@ -81,6 +127,18 @@ class Fighter {
   }
 
   get actionable() { return this.state === 'idle' || this.state === 'move'; }
+
+  /* 이 선수의 자세에 맞는 포즈 */
+  P(name) { return this.poses[name] || POSES[name]; }
+
+  /* 이 선수의 자세로 치는 기술 수치 */
+  spec(type) { return STANCE_ATTACKS[this.stance][type]; }
+
+  /* 자세 때문에 타격 부위가 몸 중심 쪽으로 옮겨 간 거리 — 치는 쪽은 그만큼 더 다가가야 맞음 (상단의 손목) */
+  targetShift(type) {
+    const t = STANCES[this.stance].target;
+    return t && t[type] ? t[type].x - TARGET_AT[type].x : 0;
+  }
 
   /* 받아허리로 상대 칼을 받는 중 */
   get receiving() {
@@ -112,7 +170,7 @@ class Fighter {
   stun(type) {
     this.state = 'stun';
     this.stunT = 0.45;
-    this.stunPose = POSES[type === 'men' ? 'hitMen' : type === 'kote' ? 'hitKote' : 'hitBody'];
+    this.stunPose = this.P(type === 'men' ? 'hitMen' : type === 'kote' ? 'hitKote' : 'hitBody');
     this.attack = null;
     this.buffer = null;
     this.guard = null;
@@ -124,10 +182,12 @@ class Fighter {
     this.guard = { t: 0, dur, held, type: 'men', typeT: CONFIG.GUARD.switch };
   }
 
-  /* 지금 막기로 type 부위를 막아 내는가 — 칼을 들었고, 그 부위로 칼이 옮겨 가 있어야 함. 허리는 막을 수 없음 */
+  /* 지금 막기로 type 부위를 막아 내는가 — 칼을 들었고, 그 부위로 칼이 옮겨 가 있어야 함. 허리는 막을 수 없음
+     이도류는 두 칼로 머리와 손목을 한꺼번에 막으니 옮겨 갈 필요가 없음 */
   guardCovers(type) {
     const g = this.guard, G = CONFIG.GUARD;
-    return !!g && type !== 'do' && g.t >= G.ready && g.type === type && g.typeT >= G.switch;
+    if (!g || type === 'do' || g.t < G.ready) return false;
+    return STANCES[this.stance].guardBoth || (g.type === type && g.typeT >= G.switch);
   }
 
   /* 맞는 쪽 입장에서 지금 무엇을 하고 있었나 → OPENNESS 표의 열쇠 */
@@ -150,10 +210,8 @@ class Fighter {
 
   /* 이 선수의 타격 부위가 있는 곳 (세계 좌표) */
   targetPoint(type) {
-    const f = this.facing;
-    if (type === 'men') return { x: this.x + f * 0.05, y: 1.72, z: this.z };
-    if (type === 'kote') return { x: this.x + f * 0.47, y: 1.10, z: this.z };
-    return { x: this.x + f * 0.08, y: 1.13, z: this.z };
+    const t = STANCES[this.stance].target, T = (t && t[type]) || TARGET_AT[type];
+    return { x: this.x + this.facing * T.x, y: T.y, z: this.z };
   }
 
   update(dt, opp, match) {
@@ -227,26 +285,30 @@ class Fighter {
 
   /*
    * 공격 시작. 시간은 공격마다 따로 가짐: su 칼을 다 든 때, im 닿는 때, tot 자세를 되찾는 때, ls 발구름 시작
-   * 상대가 머리·손목을 치는 중에 허리(L)를 누르면 받아허리 — 받는 동안은 su·im을 정하지 않고 기다림
-   *  막기 자세(Space)에서 누르면 이미 칼을 들고 있으니 바로 받음
-   * 막아 낸 직후에 치면 받아치기 — 발구름 거리가 더 넉넉하게 맞춰짐
+   * 받아허리(허리 L)는 두 가지:
+   *  막아 낸 직후(counterT) — 이미 상대 칼을 받았으니 받는 동작 없이 바로 손목을 돌려 벰
+   *  상대가 머리·손목을 치는 중 — 받는 동안은 su·im을 정하지 않고 기다림. 막기 자세(Space)였으면 이미 칼을 들고 있으니 바로 받음
+   * 막아 낸 직후에 머리·손목을 치면 받아치기 — 발구름 거리가 더 넉넉하게 맞춰짐
    */
   startAttack(type, opp, inp) {
     const f = this.facing;
     const oa = opp.attack;
-    const kaeshi = type === 'do' && !!oa && !oa.resolved && oa.type !== 'do';
-    const guarded = !!this.guard && this.guard.t >= CONFIG.GUARD.ready;
     const counter = this.counterT > 0;
+    const receive = type === 'do' && !!oa && !oa.resolved && oa.type !== 'do';
+    const afterBlock = type === 'do' && !receive && counter;
+    const kaeshi = receive || afterBlock;
+    const guarded = !!this.guard && this.guard.t >= CONFIG.GUARD.ready;
     this.counterT = 0;
     const back = !kaeshi && (f > 0 ? inp.left && !inp.right : inp.right && !inp.left);   // 뒤로 누르고 치면 빼면서 치기
     const side = (inp.down ? 1 : 0) - (inp.up ? 1 : 0);
-    const A = kaeshi ? KAESHI : ATTACKS[type];
+    const A = kaeshi ? KAESHI : this.spec(type);
     this.attack = {
-      type, t: kaeshi && guarded ? CONFIG.GUARD.ready : 0, id: ++ATTACK_SEQ, back, side, kaeshi, counter, spec: A,
+      type, t: receive && guarded ? CONFIG.GUARD.ready : 0, id: ++ATTACK_SEQ, back, side, kaeshi, counter, spec: A,
+      ideal: A.ideal + opp.targetShift(type),     // 상대 자세 때문에 부위가 옮겨 갔으면 그만큼 맞는 거리가 달라짐
       su: kaeshi ? Infinity : A.startup, im: kaeshi ? Infinity : A.impact,
       tot: kaeshi ? Infinity : A.total, ls: kaeshi ? Infinity : A.lungeStart,
       locked: false, L: 0, x0: this.x, z0: this.z, ox0: opp.x, lz: 0,
-      rz: kaeshi ? (side || -f) * 0.08 : 0,       // 받아허리는 받으면서 살짝 옆으로 비켜섬
+      rz: receive ? (side || -f) * 0.08 : 0,      // 받아허리는 받으면서 살짝 옆으로 비켜섬
       resolved: false, result: null, extra: 0, deflected: false,
       from: Object.assign({}, this.pose), cutFrom: null, swung: false, xi: this.x, zi: this.z, aim: null,
     };
@@ -255,6 +317,7 @@ class Fighter {
     this.vx = 0; this.vz = 0;
     this.buffer = null;
     this.guard = null;
+    if (afterBlock) this.beginKaeshiCut();
   }
 
   /* 받아허리 — 상대 칼을 받았으니(또는 기다릴 만큼 기다렸으니) 손목을 돌려 허리를 벰 */
@@ -282,7 +345,7 @@ class Fighter {
     // 발구름 거리 결정 — 상대와의 거리에 맞춰 adj 범위 안에서 자동 보정
     if (!a.locked && a.t >= a.ls) {
       a.locked = true;
-      const need = (opp.x - this.x) * f - A.ideal;
+      const need = (opp.x - this.x) * f - a.ideal;
       const base = a.back ? A.hiki : A.lunge;
       a.adj = A.adj + (a.counter ? CONFIG.GUARD.counterAdj : 0);
       a.L = clamp(need, base - a.adj, base + a.adj);
@@ -324,9 +387,9 @@ class Fighter {
     if (this.state === 'attack') { this.pose = this.attackPose(opp); return; }
     let target, k = 0.3;
     if (this.state === 'stun') { target = this.stunPose; k = 0.4; }
-    else if (this.scriptPose) { target = POSES[this.scriptPose]; k = 0.1; }
-    else if (this.guard) { target = POSES[GUARD_POSE[this.guard.type] || 'guardMen']; k = 0.5; }
-    else target = POSES.chudan;
+    else if (this.scriptPose) { target = this.P(this.scriptPose); k = 0.1; }
+    else if (this.guard) { target = this.P(GUARD_POSE[this.guard.type] || 'guardMen'); k = 0.5; }
+    else target = this.poses.idle;
     const P = Object.assign({}, target);
     const sp = Math.hypot(this.vx, this.vz);
     if (sp > 0.06 && this.state !== 'stun') {
@@ -339,7 +402,7 @@ class Fighter {
       P.hipY -= 0.012 * Math.abs(s1) * amt;
       P.heel = clamp(P.heel + 0.25 * s2 * amt, 0, 1);
     }
-    if (target === POSES.chudan) {   // 칼끝이 살아 있게 — 미세한 움직임
+    if (target === this.poses.idle) {   // 칼끝이 살아 있게 — 미세한 움직임
       P.sword += 0.022 * Math.sin(this.breath * 2.2);
       P.lhy += 0.005 * Math.sin(this.breath * 2.2 + 0.6);
     }
@@ -360,12 +423,12 @@ class Fighter {
     const a = this.attack;
     const hit = this.aimHit(a, opp);
     let P;
-    if (a.kaeshi && a.t < a.su) P = lerpPose(a.from, POSES.kaeshiRecv, easeOut(clamp(a.t / 0.08, 0, 1)));
+    if (a.kaeshi && a.t < a.su) P = lerpPose(a.from, this.P('kaeshiRecv'), easeOut(clamp(a.t / 0.08, 0, 1)));
     else if (a.t < a.im) P = this.swingPose(a, hit);
     else if (a.t < a.im + 0.08) P = Object.assign({}, hit);
     else {
       const span = Math.max(0.05, a.tot + a.extra - a.im - 0.08);
-      P = lerpPose(hit, POSES.chudan, easeInOut(clamp((a.t - a.im - 0.08) / span, 0, 1)));
+      P = lerpPose(hit, this.poses.idle, easeInOut(clamp((a.t - a.im - 0.08) / span, 0, 1)));
     }
     if (a.deflected && a.t > a.im) {   // 막혀서 칼이 튕김
       const q = Math.sin(clamp((a.t - a.im) / 0.3, 0, 1) * Math.PI);
@@ -380,27 +443,26 @@ class Fighter {
   /* 칼을 들었다가(su) 치는(im) 자세 */
   swingPose(a, hit) {
     if (a.type === 'do') {
-      // 허리 횡베기: 들기 → 손목을 돌려 칼을 옆으로 눕힘 → 옆으로 벰. 받아허리는 받은 자세에서 바로 돌려 벰
-      if (!a.kaeshi && a.t < a.su) return lerpPose(a.from, POSES.doUp, easeOut(a.t / a.su));
-      const start = a.kaeshi ? a.cutFrom : POSES.doUp;
+      // 허리 횡베기: 들기 → 손목을 돌려 칼을 옆으로 눕힘 → 옆으로 벰. 받아허리는 받은(막은) 자세에서 바로 돌려 벰
+      const doUp = this.P('doUp'), doMid = this.P('doMid');
+      if (!a.kaeshi && a.t < a.su) return lerpPose(a.from, doUp, easeOut(a.t / a.su));
+      const start = a.kaeshi ? a.cutFrom : doUp;
       const mid = a.su + (a.im - a.su) * 0.35;
-      if (a.t < mid) return lerpPose(start, POSES.doMid, easeInOut((a.t - a.su) / (mid - a.su)));
-      return lerpPose(POSES.doMid, hit, (a.t - mid) / (a.im - mid));   // 옆으로 쓸어 벰 — 끝까지 빠르게
+      if (a.t < mid) return lerpPose(start, doMid, easeInOut((a.t - a.su) / (mid - a.su)));
+      return lerpPose(doMid, hit, (a.t - mid) / (a.im - mid));   // 옆으로 쓸어 벰 — 끝까지 빠르게
     }
-    const up = POSES[a.type + 'Up'];
+    const up = this.P(a.type + 'Up');
     if (a.t < a.su) return lerpPose(a.from, up, easeOut(a.t / a.su));
     return lerpPose(up, hit, easeIn((a.t - a.su) / (a.im - a.su)));
   }
 
-  /* 치는 순간 죽도가 실제 부위에 닿아 보이도록 각도를 맞춤 (칼을 옆으로 돌린 만큼 짧아 보이는 것까지 계산) */
+  /* 치는 순간 죽도가 실제 부위에 닿아 보이도록 각도를 맞춤 (칼을 옆으로 돌린 만큼 짧아 보이는 것까지 계산)
+     상단 상대의 손목은 머리 위에 있으니 머리 치듯 위로 침 */
   aimHit(a, opp) {
     if (a.resolved && a.aim) return a.aim;
-    const base = POSES[a.type + 'Hit'];
-    const d = (opp.x - this.x) * this.facing;
-    let tx, ty;
-    if (a.type === 'men') { tx = d - 0.05; ty = 1.74; }
-    else if (a.type === 'kote') { tx = d - 0.47; ty = 1.10; }
-    else { tx = d - 0.07; ty = 1.13; }
+    const tp = opp.targetPoint(a.type);
+    const tx = (tp.x - this.x) * this.facing, ty = tp.y + (a.type === 'men' ? 0.02 : 0);
+    const base = this.P(a.type === 'kote' && ty > 1.5 ? 'menHit' : a.type + 'Hit');
     const cy = Math.cos(base.yaw), sy = Math.sin(base.yaw) * YAW_DROP;
     const px = base.lhx - Math.cos(base.sword) * cy * base.grip;
     const py = base.lhy - (Math.sin(base.sword) - sy * Math.cos(base.sword)) * base.grip;

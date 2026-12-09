@@ -11,11 +11,15 @@ const TIPS = [
   '막혔다면 바로 다른 부위로 이어 치세요. 머리를 막으면 허리가 열립니다.',
   '앞으로 들어오는 상대는 머리·손목이 크게 열립니다. 기다렸다 치는 것도 기술.',
   '막기(Space)로는 허리를 못 막습니다. 칼을 들고 버티는 상대에게는 허리(L)!',
-  '상대가 머리·손목을 치는 순간 L — 받아서 허리를 베는 받아허리.',
+  'Space로 막아 낸 직후 L — 받아서 허리를 베는 받아허리. 상대가 칠 때 바로 L을 눌러도 됩니다.',
   '막아 낸 직후 바로 치면 받아치기 — 발구름 거리가 저절로 맞습니다.',
   '상대 칼이 닿기 직전에 Space를 누르면 튕겨내기. 상대가 크게 무너집니다.',
   '막기만 하면 NPC가 알아채고 허리를 노립니다. 막기와 공격을 섞으세요.',
   '가만히 겨누고 있는 상대는 빈틈이 적습니다. 완벽한 거리로만 뚫을 수 있어요.',
+  '상단 상대는 손을 머리 위로 들고 있어 손목·허리가 열립니다. 대신 먼 거리에서 한 손으로 치니 거리를 넉넉히.',
+  '이도류 상대는 짧은 칼로 머리·손목을 걸어 막습니다. 허리를 노리세요.',
+  '상단은 먼 거리에서 한 손으로 빠르게 칩니다. 상대가 들어오는 순간을 노리세요.',
+  '이도류는 짧은 칼이 저절로 막아 줍니다. 막은 직후 L이면 긴 칼로 받아허리.',
 ];
 
 const View = { scale: 1 };
@@ -26,6 +30,7 @@ const Game = {
   auto: URL_PARAMS.has('auto'),
   name: store.get('name', ''),
   color: store.get('color', 'white') === 'blue' ? 'blue' : 'white',
+  stance: STANCES[store.get('stance', 'chudan')] ? store.get('stance', 'chudan') : 'chudan',
   best: store.get('best', -1),        // 가장 많이 이긴 라운드 수 (4 = 우승)
   titles: store.get('titles', 0),
   mouse: { x: -1, y: -1 },
@@ -144,10 +149,10 @@ function drawButton(ctx, b, hover) {
   brushText(ctx, label, x + w / 2, y + h / 2 + 2, b.size || 22, { color: b.active ? COLORS.red : COLORS.ink, weight: b.active ? 'bold' : 'normal' });
 }
 
-function displayFighter(color, facing, look) {
-  const f = new Fighter({ name: '', color, look: look || LOOKS.player });
+function displayFighter(color, facing, look, stance) {
+  const f = new Fighter({ name: '', color, look: look || LOOKS.player, stance });
   f.facing = facing;
-  f.pose = mkPose(POSES.chudan);
+  f.pose = mkPose(f.P('idle'));
   return f;
 }
 
@@ -170,19 +175,21 @@ const confirmPressed = () => Input.wasPressed('Enter') || Input.wasPressed('Spac
 const TitleScene = {
   enter() {
     Sound.play('title');
-    this.fL = displayFighter(Game.color, 1);
+    this.fL = displayFighter(Game.color, 1, undefined, Game.stance);
     this.fR = displayFighter(Game.color === 'white' ? 'blue' : 'white', -1, LOOKS.options[1]);
     this.fL.x = -4.75;
     this.fR.x = 4.75;
     this.cam = fixedCamera(0, 118, 690);
     NameBox.value = Game.name;
-    NameBox.show({ x: 490, y: 414, w: 300, h: 46 });
+    NameBox.show({ x: 490, y: 398, w: 300, h: 42 });
     if (!Game.name && !Game.auto) setTimeout(() => { if (Game.scene === TitleScene && NameBox.el) NameBox.el.focus(); }, 60);
     this.buttons = [
-      { id: 'white', x: 470, y: 484, w: 160, h: 46, label: '백 도복' },
-      { id: 'blue', x: 650, y: 484, w: 160, h: 46, label: '청 도복' },
-      { id: 'start', x: 515, y: 552, w: 250, h: 62, label: '시합 시작', primary: true, size: 30 },
+      { id: 'white', x: 470, y: 452, w: 160, h: 40, label: '백 도복' },
+      { id: 'blue', x: 650, y: 452, w: 160, h: 40, label: '청 도복' },
+      { id: 'start', x: 515, y: 580, w: 250, h: 56, label: '시합 시작', primary: true, size: 30 },
     ];
+    // 자세 고르기 — 중단·상단·이도류
+    Object.keys(STANCES).forEach((s, i) => this.buttons.push({ id: 'stance', stance: s, x: 433 + i * 142, y: 502, w: 130, h: 40, label: STANCES[s].name }));
   },
   exit() { NameBox.hide(); },
   setColor(c) {
@@ -191,12 +198,21 @@ const TitleScene = {
     this.fL.color = c;
     this.fR.color = c === 'white' ? 'blue' : 'white';
   },
+  setStance(s) {
+    Game.stance = s;
+    store.set('stance', s);
+    this.fL = Object.assign(displayFighter(Game.color, 1, undefined, s), { x: this.fL.x });
+  },
+  cycleStance(d) {
+    const list = Object.keys(STANCES);
+    this.setStance(list[(list.indexOf(Game.stance) + d + list.length) % list.length]);
+  },
   start() {
     const name = NameBox.value || Game.name || '나';
     Game.name = [...name].slice(0, 8).join('');
     store.set('name', Game.name);
     Sound.unlock();
-    Game.tour = new Tournament(Game.name, Game.color);
+    Game.tour = new Tournament(Game.name, Game.color, Game.stance);
     Game.go(BracketScene);
   },
   update(dt) {
@@ -206,12 +222,15 @@ const TitleScene = {
     if (confirmPressed()) { this.start(); return; }
     if (Input.wasPressed('ArrowLeft') || Input.wasPressed('KeyA')) this.setColor('white');
     if (Input.wasPressed('ArrowRight') || Input.wasPressed('KeyD')) this.setColor('blue');
+    if (Input.wasPressed('ArrowUp') || Input.wasPressed('KeyW')) this.cycleStance(-1);
+    if (Input.wasPressed('ArrowDown') || Input.wasPressed('KeyS')) this.cycleStance(1);
     if (Game.auto && this.t > 0.8) this.start();
   },
   click(x, y) {
     for (const b of this.buttons) {
       if (!hitBtn(b, x, y)) continue;
       if (b.id === 'start') this.start();
+      else if (b.id === 'stance') this.setStance(b.stance);
       else this.setColor(b.id);
     }
   },
@@ -221,14 +240,18 @@ const TitleScene = {
     enso(ctx, 640, 194, 134, 0.88);
     brushText(ctx, '검도 대전', 640, 190, 100);
     sealStamp(ctx, 862, 262, 56, '劍道', { rot: -0.08 });
-    brushText(ctx, '1대1 개인전 토너먼트 · 16강부터 우승까지', 640, 360, 23, { weight: 'normal', color: '#4a3826', stroke: 'rgba(239,230,210,0.9)', strokeWidth: 6 });
+    brushText(ctx, '1대1 개인전 토너먼트 · 16강부터 우승까지', 640, 352, 22, { weight: 'normal', color: '#4a3826', stroke: 'rgba(239,230,210,0.9)', strokeWidth: 6 });
     inkSwipe(ctx, 640, 700, 1320, 20, '#2a1d14', 9, 0.3);
     drawFighter(ctx, this.cam, this.fL);
     drawFighter(ctx, this.cam, this.fR);
-    brushText(ctx, '선수 이름', 640, 397, 17, { weight: 'normal', color: '#5a4630' });
-    for (const b of this.buttons) drawButton(ctx, Object.assign({ active: b.id === Game.color }, b), hitBtn(b, Game.mouse.x, Game.mouse.y));
-    brushText(ctx, 'A·D 앞뒤 이동   W·S 옆걸음   J 손목   K 머리   L 허리   Space 막기', 640, 646, 19, { weight: 'normal' });
-    brushText(ctx, '두 판을 먼저 따면 승리 · 지면 처음부터 · 실제 검도 경기 규칙 바탕', 640, 676, 15, { weight: 'normal', color: '#5a4630' });
+    brushText(ctx, '선수 이름', 640, 384, 16, { weight: 'normal', color: '#5a4630' });
+    for (const b of this.buttons) {
+      const active = b.id === 'stance' ? b.stance === Game.stance : b.id === Game.color;
+      drawButton(ctx, Object.assign({ active, size: 21 }, b), hitBtn(b, Game.mouse.x, Game.mouse.y));
+    }
+    brushText(ctx, STANCES[Game.stance].desc, 640, 562, 15, { weight: 'normal', color: '#4a3826' });
+    brushText(ctx, 'A·D 앞뒤 이동   W·S 옆걸음   J 손목   K 머리   L 허리   Space 막기', 640, 660, 19, { weight: 'normal' });
+    brushText(ctx, '두 판을 먼저 따면 승리 · 지면 처음부터 · 실제 검도 경기 규칙 바탕 · 자세는 ↑↓로도 고름', 640, 690, 15, { weight: 'normal', color: '#5a4630' });
     const best = Game.best >= ROUND_NAMES.length ? `우승 ${Game.titles}회` : Game.best >= 1 ? `${ROUND_NAMES[Game.best]} 진출` : '아직 없음';
     brushText(ctx, `최고 기록 — ${best}`, W - 24, 32, 18, { align: 'right', weight: 'normal', color: '#5a4630' });
     brushText(ctx, Sound.muted ? 'M — 소리 꺼짐' : 'M — 소리 켜짐', 24, 32, 16, { align: 'left', weight: 'normal', color: '#5a4630' });
@@ -316,7 +339,7 @@ const BracketScene = {
     }
     if (!T.lost && !T.champion) {
       const o = T.opponent();
-      brushText(ctx, `다음 시합 — ${ROUND_NAMES[T.round]} : ${o.name}  (${o.aff} · ${o.dan}단 · 특기 ${o.style})`, 640, 616, 20, { weight: 'normal' });
+      brushText(ctx, `다음 시합 — ${ROUND_NAMES[T.round]} : ${o.name}  (${o.aff} · ${o.dan}단 · ${STANCES[o.stance].name} · 특기 ${o.style})`, 640, 616, 20, { weight: 'normal' });
       drawButton(ctx, this.btn, hitBtn(this.btn, Game.mouse.x, Game.mouse.y));
     }
   },
@@ -329,8 +352,8 @@ const VersusScene = {
     this.opp = T.opponent();
     this.tip = pick(TIPS);
     const pc = Game.color, oc = pc === 'white' ? 'blue' : 'white';
-    this.fL = displayFighter(pc, 1);
-    this.fR = displayFighter(oc, -1, this.opp.look);
+    this.fL = displayFighter(pc, 1, undefined, Game.stance);
+    this.fR = displayFighter(oc, -1, this.opp.look, this.opp.stance);
     this.fL.x = -2.3;
     this.fR.x = 2.3;
     this.cam = fixedCamera(0, 138, 560);
@@ -356,7 +379,8 @@ const VersusScene = {
     brushText(ctx, `${pc.name} 도복 · 도전자`, 320, 200, 20, { weight: 'normal', color: '#4a3826' });
     brushText(ctx, o.name, 960, 150, 48);
     brushText(ctx, `${oc.name} 도복 · ${o.aff}`, 960, 200, 20, { weight: 'normal', color: '#4a3826' });
-    brushText(ctx, `${o.dan}단 · 특기 ${o.style}`, 960, 230, 20, { weight: 'normal', color: '#4a3826' });
+    brushText(ctx, `${o.dan}단 · ${STANCES[o.stance].name} · 특기 ${o.style}`, 960, 230, 20, { weight: 'normal', color: '#4a3826' });
+    brushText(ctx, `${STANCES[Game.stance].name} 자세`, 320, 230, 20, { weight: 'normal', color: '#4a3826' });
     sealStamp(ctx, 640, 300, 96, '對', { rot: 0.04 });
     inkSwipe(ctx, 640, 562, 1100, 16, '#2a1d14', 9, 0.3);
     drawFighter(ctx, this.cam, this.fL);
@@ -381,8 +405,8 @@ const MatchScene = {
     this.match = new Match({
       round: T.round,
       auto: Game.auto,
-      left: { name: Game.name, color: pc, isPlayer: true, look: LOOKS.player, aff: '도전자', level: 2, style: '머리' },
-      right: { name: opp.name, color: oc, isPlayer: false, look: opp.look, aff: opp.aff, level: T.round, style: opp.style },
+      left: { name: Game.name, color: pc, isPlayer: true, look: LOOKS.player, aff: '도전자', level: 2, style: '머리', stance: Game.stance },
+      right: { name: opp.name, color: oc, isPlayer: false, look: opp.look, aff: opp.aff, level: T.round, style: opp.style, stance: opp.stance },
       onEnd: (r) => this.onEnd(r),
     });
   },
