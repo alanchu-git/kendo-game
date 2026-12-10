@@ -8,7 +8,7 @@ const Input = (() => {
   const vfresh = new Set();  // 이번 논리 프레임에 막 누른 터치 키
   const vlate = new Set();   // 한 프레임도 지나기 전에 뗀 터치 키 — 한 번은 눌린 것으로 친 뒤 뗌
   const GAME_KEYS = new Set([
-    'KeyA', 'KeyD', 'KeyW', 'KeyS', 'KeyJ', 'KeyK', 'KeyL', 'KeyP', 'KeyM', 'KeyQ',
+    'KeyA', 'KeyD', 'KeyW', 'KeyS', 'KeyJ', 'KeyK', 'KeyL', 'KeyI', 'KeyP', 'KeyM', 'KeyQ',
     'Enter', 'Space', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
   ]);
   let typing = false;
@@ -49,7 +49,7 @@ const Input = (() => {
     },
     setTyping(v) { typing = v; if (v) { down.clear(); pressed.clear(); } },
     get typing() { return typing; },
-    /* 플레이어 조작: A/D 앞뒤, W/S 옆걸음, J 손목, K 머리, L 허리, Space 막기(누르는 동안) */
+    /* 플레이어 조작: A/D 앞뒤, W/S 옆걸음, J 손목, K 머리, L 허리, I 찌름(중단·게이지가 가득 찼을 때), J+K 손목머리, Space 막기(누르는 동안) */
     player() {
       return {
         left: held('KeyA'),
@@ -59,6 +59,7 @@ const Input = (() => {
         kote: pressed.has('KeyJ'),
         men: pressed.has('KeyK'),
         do: pressed.has('KeyL'),
+        tsuki: pressed.has('KeyI'),
         guard: held('Space'),
       };
     },
@@ -66,5 +67,5 @@ const Input = (() => {
 })();
 
 function emptyInput() {
-  return { left: false, right: false, up: false, down: false, kote: false, men: false, do: false, guard: false };
+  return { left: false, right: false, up: false, down: false, kote: false, men: false, do: false, tsuki: false, guard: false };
 }

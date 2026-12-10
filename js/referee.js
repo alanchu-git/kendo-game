@@ -5,7 +5,7 @@
  * 팔 각도: 0 = 옆으로 수평, +π/2 = 위, -π/2 = 아래, 그보다 작으면 몸 앞으로 교차
  */
 
-const ARM = { idle: -1.32, raise: 0.72, up: 1.5, point: -0.55, forward: -0.25 };
+const ARM = { idle: -1.32, raise: 0.72, up: 1.5, point: -0.55, forward: -0.25, cross: 2.05 };   // cross: 위로 넘겨 머리 위에서 엇갈림
 
 class Referee {
   constructor(chief, x, z) {
@@ -180,6 +180,8 @@ class Referees {
   /* 반칙 — 반칙한 선수 쪽 깃발로 사선 아래를 가리킴 */
   point(side) { this.chief.set(side === 'L' ? ARM.point : ARM.idle, side === 'R' ? ARM.point : ARM.idle); }
   win(side) { this.chief.raise(side); for (const r of this.sides) r.idle(); }
+  /* 비김 — 주심이 두 깃발을 앞 위에서 엇갈려 멈춤 */
+  hikiwake() { this.chief.set(ARM.cross, ARM.cross); for (const r of this.sides) r.idle(); }
   wakare() { this.chief.set(ARM.forward, ARM.forward, 0.55, 0.55); }
   invalid() { for (const r of this.list) r.waveFlags(1.1); }
   draw(ctx, cam, leftColor, rightColor, drawables) {

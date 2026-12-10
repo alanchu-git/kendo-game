@@ -1,7 +1,9 @@
 /*
  * 헤드리스 시험 — 게임 스크립트를 가짜 캔버스와 함께 불러와 브라우저 없이 돌림 (Node.js 필요, 게임 실행에는 필요 없음)
  *   node tools/sim.js matches 8   난이도별 NPC 대 NPC 시합 8번씩: 승률, 시합 시간, 타격 결과 통계
- *   node tools/sim.js flow 10     자동 모드로 화면 흐름 10분 (제목 → 대진표 → 시합 → 결과 …), 오류가 나면 멈춤
+ *   node tools/sim.js flow 10     자동 모드로 개인전 화면 흐름 10분 (종목 → 준비 → 대진표 → 시합 → 결과 → 시상식 …), 오류가 나면 멈춤
+ *   node tools/sim.js teamflow 10 자동 모드로 단체전 화면 흐름 10분 (대진표 → 정렬·파이팅 → 선봉·중견·주장전 → 정렬 → 결과 …)
+ *   node tools/sim.js skills 8    중단 대 중단·상단·이도류, 실력별로 시합 8번씩: 찌름·손목머리를 얼마나 쓰고 맞히는지
  *   node tools/sim.js guard 6     플레이어가 가만히 / Space로 막기만 / 막고 받아치기 / 막고 받아허리 / 받아허리 할 때 NPC가 어떻게 뚫는지
  *   node tools/sim.js stances 10  같은 실력 NPC끼리 자세(중단·상단·이도류)만 바꿔 시합 10번씩: 자세 사이 균형
  */
@@ -11,7 +13,7 @@ const mode = process.argv[2] || 'matches';
 const N = parseInt(process.argv[3] || '12', 10);
 
 global.window = global;
-global.location = { search: mode === 'flow' ? '?auto=1' : '' };
+global.location = { search: mode === 'flow' ? '?auto=1&mode=solo' : mode === 'teamflow' ? '?auto=1&mode=team' : '' };
 const mem = {};
 global.localStorage = { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); } };
 global.addEventListener = () => {};
@@ -27,7 +29,7 @@ const fakeCtx = new Proxy({}, {
 global.fakeCtx = fakeCtx;
 global.document = { getElementById: () => null, createElement: () => ({ getContext: () => fakeCtx, width: 0, height: 0 }), addEventListener() {} };
 
-const files = ['config', 'util', 'input', 'touch', 'audio', 'camera', 'stage', 'fighter', 'fighter-draw', 'referee', 'ai', 'match', 'tournament', 'screens', 'manual'];
+const files = ['config', 'util', 'input', 'touch', 'audio', 'camera', 'stage', 'fighter', 'fighter-draw', 'referee', 'ai', 'match', 'tournament', 'screens', 'team', 'ceremony', 'manual'];
 for (const f of files) vm.runInThisContext(fs.readFileSync(path.join(root, 'js', f + '.js'), 'utf8'), { filename: f + '.js' });
 
 vm.runInThisContext(`
@@ -138,23 +140,56 @@ if (mode === 'matches') {
   // 같은 실력(lv2)·같은 특기(머리)의 NPC끼리 자세만 바꿔서 — 왼쪽(P)이 이긴 수
   for (const [a, b] of [['chudan', 'chudan'], ['jodan', 'chudan'], ['chudan', 'jodan'], ['nito', 'chudan'], ['chudan', 'nito'], ['jodan', 'nito']])
     vm.runInThisContext(`report(2, '머리', ${N}, 2, '${a}', '${b}')`);
-} else if (mode === 'flow') {
-  // 전체 화면 흐름: 제목 → 대진표 → 소개 → 시합 → 결과 → … 를 자동으로
+} else if (mode === 'skills') {
+  // 찌름(중단만 — 게이지가 차야 함)·손목머리를 NPC가 얼마나 쓰고 맞히는지
   vm.runInThisContext(`
-    Game.go(TitleScene);
-    const seen = {}; let last = null, tours = 0, champs = 0, reached = [];
+    function skills(lv, a, b, n) {
+      const st = { tsuki: 0, tsukiPts: 0, km: 0, kmPts: 0, kmFooled: 0, full: 0, pts: {}, wins: [0, 0], draws: 0 };
+      for (let i = 0; i < n; i++) {
+        let ended = null;
+        const m = new Match({ round: 0, auto: true,
+          left: { name: 'A', color: 'white', isPlayer: true, level: lv, style: pick(Object.keys(AI_STYLES)), stance: a },
+          right: { name: 'B', color: 'blue', isPlayer: false, level: lv, style: pick(Object.keys(AI_STYLES)), stance: b },
+          onEnd: (r) => { ended = r; } });
+        const orig = m.onImpact.bind(m);
+        m.onImpact = (att, def) => {
+          const T = att.attack.type === 'tsuki', K = !!att.attack.kotemen;
+          orig(att, def);
+          const J = m.lastJudge;
+          if (T) { st.tsuki++; if (J.flags >= 2) st.tsukiPts++; }
+          if (K) { st.km++; if (J.fooled) st.kmFooled++; if (J.flags >= 2) st.kmPts++; }
+          if (J.flags >= 2) st.pts[J.type] = (st.pts[J.type] || 0) + 1;
+        };
+        const full = new Set();
+        for (let t = 0; !ended && t < 1200; t += 1 / 60) {
+          m.update(1 / 60);
+          for (const f of m.fighters) { if (f.tsukiReady && !full.has(f)) { full.add(f); st.full++; } else if (!f.tsukiReady) full.delete(f); }
+        }
+        if (ended) { if (ended.winner === m.left) st.wins[0]++; else if (ended.winner === m.right) st.wins[1]++; else st.draws++; }
+      }
+      console.log('lv' + lv + ' ' + STANCES[a].name + ' 대 ' + STANCES[b].name + ': 이김 ' + st.wins.join('/') + ' · 게이지 가득 ' + st.full + '번 · 찌름 ' + st.tsuki + '(득점 ' + st.tsukiPts + ') · 손목머리 ' + st.km + '(속음 ' + st.kmFooled + ', 득점 ' + st.kmPts + ') · 득점 부위 ' + JSON.stringify(st.pts));
+    }
+  `);
+  for (const lv of [0.5, 2, 3]) for (const [a, b] of [['chudan', 'chudan'], ['chudan', 'jodan'], ['chudan', 'nito']]) vm.runInThisContext(`skills(${lv}, '${a}', '${b}', ${N})`);
+} else if (mode === 'flow' || mode === 'teamflow') {
+  // 전체 화면 흐름을 자동으로 — 개인전: 종목 → 준비 → 대진표 → 소개 → 시합 → 결과 … / 단체전: 대진표 → 팀 표 → 정렬·파이팅 → 시합들 → 정렬 → 결과 …
+  vm.runInThisContext(`
+    Game.go(ModeScene);
+    const names = { ModeScene, TitleScene, BracketScene, VersusScene, MatchScene, ResultScene, TeamBoardScene, LineupScene, TeamBoutScene, TeamResultScene, AwardScene, PhotoScene };
+    const seen = {}; let last = null, champs = 0, reached = [];
     for (let i = 0; i < 60 * 60 * ${N}; i++) {
       Game.update(1 / 60); Input.endStep();
       if (i % 15 === 0) Game.draw(fakeCtx);
-      const name = Object.keys({ TitleScene, BracketScene, VersusScene, MatchScene, ResultScene, ChampionScene }).find((k) => eval(k) === Game.scene);
+      const name = Object.keys(names).find((k) => names[k] === Game.scene) || '?';
       if (name !== last) {
         seen[name] = (seen[name] || 0) + 1;
         if (name === 'ResultScene') reached.push((Game.scene.r.playerWon ? 'W' : 'L') + Game.scene.r.roundPlayed);
-        if (name === 'ChampionScene') champs++;
+        if (name === 'TeamResultScene') reached.push((Game.scene.won ? 'W' : 'L') + Game.scene.rn);
+        if (name === 'AwardScene') champs++;
         last = name;
       }
     }
     console.log('scenes', JSON.stringify(seen));
-    console.log('results', reached.join(' '), 'champions', champs, 'best', Game.best);
+    console.log('results', reached.join(' '), 'champions', champs, 'best', Game.best, 'teamBest', Game.teamBest);
   `);
 }

@@ -1,5 +1,6 @@
 'use strict';
-/* NPC — 반응 시간만큼 늦게 보는 눈, 거리 싸움, 공격 계획, 막기·받아허리·피하기·받아치기, 빼면서 치기, 코등이 싸움, 상대 자세에 맞춘 싸움 */
+/* NPC — 반응 시간만큼 늦게 보는 눈, 거리 싸움, 공격 계획, 막기·받아허리·피하기·받아치기, 빼면서 치기, 코등이 싸움, 상대 자세에 맞춘 싸움,
+ *       찌름(중단 NPC — 게이지가 차면 다가오는 상대·막는 상대·상단·이도류에게), 손목머리(막는 상대·칼끝이 단단한 상대에게) */
 
 /* 기술 이름('men' 등)이나 기술 수치(자세별 수치, 받아허리 KAESHI 등) → 기술 수치 */
 const specOf = (t) => (typeof t === 'string' ? ATTACKS[t] : t);
@@ -77,12 +78,15 @@ class AIController {
   initSpecs(opp) {
     const me = this.me;
     this.sp = {};
-    for (const t of ['men', 'kote', 'do']) this.sp[t] = Object.assign({}, me.spec(t), { ideal: me.spec(t).ideal + opp.targetShift(t) });
+    for (const t of ['men', 'kote', 'do', 'tsuki']) this.sp[t] = Object.assign({}, me.spec(t), { ideal: me.spec(t).ideal + opp.targetShift(t) });
+    const km = me.kotemenSpec();   // 손목머리 — 허수 손목이 닿는 거리로 셈 (머리는 그 뒤 발구름으로 저절로 맞춤)
+    this.sp.kotemen = Object.assign({}, km, { ideal: km.ideal + opp.targetShift('kote') });
     this.kaeshiSp = Object.assign({}, KAESHI, { lungeStart: 0, impact: KAESHI.cut });   // 막아 낸 직후의 받아허리
     this.oppSt = STANCES[opp.stance];
     const pk = this.oppSt.parry && this.oppSt.parry.block ? this.oppSt.parry : null;
     this.aimW = {};
-    for (const t of ['men', 'kote', 'do']) this.aimW[t] = this.oppSt.open[t] * this.oppSt.open[t] * (pk && pk[t] ? 0.6 : 1);
+    for (const t of ['men', 'kote', 'do', 'tsuki']) this.aimW[t] = this.oppSt.open[t] * this.oppSt.open[t] * (pk && pk[t] ? 0.6 : 1);
+    this.aimW.kotemen = this.oppSt.open.men * this.oppSt.open.men;   // 허수에 속으면 짧은 칼·칼끝에 걸리지 않음
     const reach = (A) => A.ideal + A.lunge + A.adj;
     this.hoverAdd = clamp((reach(opp.spec('men')) - reach(ATTACKS.men)) * 0.7, 0, 0.35);
   }
@@ -92,7 +96,7 @@ class AIController {
     const o = OPENNESS[key] || OPENNESS.idle;
     if (!STANCE_KEYS.has(key)) return o;
     const k = this.oppSt.open;
-    return { men: Math.min(1, o.men * k.men), kote: Math.min(1, o.kote * k.kote), do: Math.min(1, o.do * k.do) };
+    return { men: Math.min(1, o.men * k.men), kote: Math.min(1, o.kote * k.kote), do: Math.min(1, o.do * k.do), tsuki: Math.min(1, o.tsuki * k.tsuki) };
   }
 
   reset() {
@@ -146,7 +150,12 @@ class AIController {
     for (const t in this.S.waza) w[t] = this.S.waza[t] * this.aimW[t];   // 상대 자세에 따라 노리는 부위가 달라짐
     w.do *= 1 + h * 0.6 * (0.3 + this.lv * 0.3);
     w.kote *= 1 + h * 0.1 * (this.lv / 3);
-    const type = key === 'guard' && (sure || chance(this.readGuard())) ? 'do' : weighted(w);
+    let type;
+    if (key === 'guard' && (sure || chance(this.readGuard()))) type = chance(this.kmGuard()) ? 'kotemen' : 'do';   // 막는 상대 — 허리, 또는 손목머리
+    else if (chance(this.kmP())) type = 'kotemen';
+    else type = weighted(w);
+    // 찌름 — 게이지가 찼으면. 막는 상대(손이 올라가 목이 열림)나 상단·이도류 상대에게 (가만히 겨눈 중단 칼끝에는 잘 안 들어감)
+    if (this.me.tsukiReady && (key === 'guard' || this.oppSt.open.tsuki > 1) && chance(key === 'guard' ? 0.7 : 0.6)) type = 'tsuki';
     const [lo, hi] = perfectWindow(this.sp[type], false);
     return {
       type,
@@ -158,19 +167,26 @@ class AIController {
 
   /* 상대가 막고 있는 것을 알아채고 허리로 바꾸는 정도 */
   readGuard() { return 0.25 + this.lv * 0.17; }
+  /* 손목머리를 쓰는 정도 — 막는 상대에게(허리 대신), 그냥 들어갈 때. 손목 특기면 더 자주 */
+  kmGuard() { return clamp((0.22 + this.lv * 0.07) * (this.S.kotemen || 1), 0, 0.6); }
+  kmP() { return clamp((0.03 + this.lv * 0.025) * (this.S.kotemen || 1) * (this.oppSt.parry && this.oppSt.parry.block ? 1.6 : 1), 0, 0.35); }
 
   /* 지금 거리에서 가장 좋은 기술 (bonus: 받아치기로 발구름 거리가 더 넉넉할 때, kaeshi: 막아 낸 직후라 허리는 받아허리로 나감) */
   best(d, key, hikiOnly = false, v = 0, bonus = 0, kaeshi = false) {
     const open = this.openOf(key);
     let out = null;
-    for (const type of ['men', 'kote', 'do']) {
+    const types = ['men', 'kote', 'do'];
+    if (this.me.tsukiReady && !hikiOnly && !this.me.tsuba) types.push('tsuki');   // 찌름 — 게이지가 찼을 때만
+    for (const type of types) {
       const kd = kaeshi && type === 'do';
       const A = kd ? this.kaeshiSp : this.sp[type];
       const D = d - v * leadTime(A);
-      for (const back of hikiOnly ? [true] : kd ? [false] : [false, true]) {
+      for (const back of hikiOnly ? [true] : kd || type === 'tsuki' ? [false] : [false, true]) {
         const sc = strikeScore(A, back, D, bonus);
         if (sc < 0.55 || open[type] <= 0) continue;   // 거리가 안 맞거나 막혀 있는 부위
-        const val = sc * open[type] * (0.4 + this.S.waza[type] * this.aimW[type]) * (kd ? 0.6 + 0.6 * (this.S.kaeshi || 1) : 1);
+        if (type === 'tsuki' && open.tsuki < 0.7) continue;   // 찌름은 확실히 열렸을 때만 (게이지를 아낌)
+        const w = type === 'tsuki' ? 0.6 : this.S.waza[type];
+        const val = sc * open[type] * (0.4 + w * this.aimW[type]) * (kd ? 0.6 + 0.6 * (this.S.kaeshi || 1) : 1);
         if (!out || val > out.v) out = { type, back, score: sc, v: val, kaeshi: kd };
       }
     }
@@ -214,11 +230,12 @@ class AIController {
       inp.right = inp.left = inp.up = inp.down = false;
       if (back) { if (f > 0) inp.left = true; else inp.right = true; }
       if (side > 0) inp.down = true; else if (side < 0) inp.up = true;
-      inp[type] = true;
+      if (type === 'kotemen') inp.kote = inp.men = true;
+      else inp[type] = true;
       this.mode = 'hover';
       this.modeT = 0;
       this.plan = null;
-      this.combo = chain && chance(L.feint * 0.7) ? { type: COMBO_NEXT[type] } : null;
+      this.combo = chain && COMBO_NEXT[type] && chance(L.feint * 0.7) ? { type: COMBO_NEXT[type] } : null;
       me.guard = null;
     };
     const leadSide = () => (Math.abs(P.vz) > 0.8 ? Math.sign(P.vz) : 0);
@@ -263,12 +280,15 @@ class AIController {
             if (o && reach && !o.back && o.score >= 0.7 && this.sp[o.type].impact < left - 0.03) { strike(o.type, false, aimSide(), 'vsdo', false); return; }
             evade(chance(0.75));
           }
+        } else if (R.atk.type === 'tsuki') {
+          me.guard = null;   // 찌름은 막기로 못 막음 (손을 들면 목이 더 열림) — 물러나거나 비켜섬
+          if (chance(L.dodge * S.dodge)) evade(chance(0.7));
         } else if (chance(L.dodge * S.dodge)) {
           const kaeshi = clamp(0.12 * (S.kaeshi || 1) * (0.6 + this.lv * 0.25), 0, 0.75);
           if (left > CONFIG.GUARD.ready + 0.02 && chance(kaeshi)) { strike('do', false, 0, 'kaeshi', false); return; }   // 받아허리
           me.raiseGuard(0.5);
           me.guard.type = R.atk.type;                            // 칼을 드는 모습을 보고 바로 그쪽으로 막음
-          me.guard.typeT = CONFIG.GUARD.switch;
+          me.guard.typeT = me.fooledT > 0 && R.atk.type === 'men' ? -me.fooledT : CONFIG.GUARD.switch;   // 허수 손목에 속았으면 머리로 늦게 돌아옴
           me.guard.canPerfect = chance(0.2 + this.lv * 0.15);   // 튕겨내기는 실력이 좋을수록
         } else if (chance(L.dodge * 0.5)) evade(chance(0.6));
       }

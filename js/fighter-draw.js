@@ -1,5 +1,6 @@
 'use strict';
-/* 선수 그리기 — 옆모습. 하카마·도복, 호구(면·갑·갑상·호완·갑상), 죽도, 표식 끈 */
+/* 선수 그리기 — 옆모습. 하카마·도복, 호구(면·갑·갑상·호완·갑상), 죽도, 표식 끈
+ *  호면을 벗은 모습(menOff — 맨머리·맨손), 칼 없이(noSword), 메달(medal), 손에 든 상장·트로피(holding) — 단체전 례·시상식 */
 
 const BODY = { upper: 0.30, fore: 0.30, thigh: 0.47, shin: 0.47 };
 /* 죽도 — 길이·자루 끝·끝 가죽 시작·중간 끈·마디 위치 (칼자루 끝에서 m), 코등이 반지름, 굵기 배수
@@ -408,6 +409,160 @@ const FighterArt = (() => {
     ctx.restore();
   }
 
+  /* 호면을 벗은 맨머리 — 목, 짧은 머리카락, 귀·눈·코 (오른쪽을 보는 옆얼굴, 머리 틀에서 앞 +x) */
+  function bareHead(ctx, J, C) {
+    const nk = { x: lerp(J.shoulder.x, J.neck.x, 0.3), y: lerp(J.shoulder.y, J.neck.y, 0.3) };
+    ctx.strokeStyle = COLORS.skinShade;
+    ctx.lineWidth = 0.08;
+    seg(ctx, nk, { x: lerp(J.neck.x, J.head.x, 0.6), y: lerp(J.neck.y, J.head.y, 0.6) });
+    // 도복 깃
+    ctx.save();
+    ctx.translate(J.shoulder.x, J.shoulder.y);
+    ctx.rotate(-J.lean);
+    ctx.fillStyle = C.dogi;
+    shape(ctx, [{ x: -0.07, y: 0.0 }, { x: 0.08, y: 0.0 }, { x: 0.04, y: 0.075 }, { x: -0.05, y: 0.07 }]);
+    ctx.fill();
+    ctx.strokeStyle = C.shade;
+    ctx.lineWidth = 0.01;
+    seg(ctx, { x: 0.075, y: 0.0 }, { x: 0.03, y: 0.07 });
+    ctx.restore();
+    ctx.save();
+    ctx.translate(J.head.x, J.head.y);
+    ctx.rotate(-J.headAng);
+    ctx.fillStyle = COLORS.skin;
+    ctx.beginPath();
+    ctx.ellipse(0.008, -0.004, 0.09, 0.11, 0, 0, TAU);
+    ctx.fill();
+    // 턱과 코
+    ctx.beginPath();
+    ctx.moveTo(0.05, -0.1);
+    ctx.quadraticCurveTo(0.1, -0.09, 0.098, -0.04);
+    ctx.lineTo(0.093, 0.0);
+    ctx.lineTo(0.122, -0.022);
+    ctx.lineTo(0.097, -0.035);
+    ctx.lineTo(0.02, -0.08);
+    ctx.closePath();
+    ctx.fill();
+    // 머리카락 — 정수리와 뒤통수
+    ctx.fillStyle = '#1d1712';
+    ctx.beginPath();
+    ctx.moveTo(0.085, 0.045);
+    ctx.quadraticCurveTo(0.07, 0.118, -0.01, 0.116);
+    ctx.quadraticCurveTo(-0.09, 0.11, -0.098, 0.02);
+    ctx.quadraticCurveTo(-0.1, -0.05, -0.07, -0.072);
+    ctx.lineTo(-0.035, -0.03);
+    ctx.quadraticCurveTo(-0.02, 0.04, 0.03, 0.055);
+    ctx.closePath();
+    ctx.fill();
+    // 귀·눈·눈썹·입
+    ctx.fillStyle = COLORS.skinShade;
+    ctx.beginPath();
+    ctx.ellipse(-0.012, -0.012, 0.017, 0.026, 0.1, 0, TAU);
+    ctx.fill();
+    ctx.fillStyle = '#1d1712';
+    ctx.beginPath();
+    ctx.ellipse(0.064, 0.014, 0.008, 0.006, 0, 0, TAU);
+    ctx.fill();
+    ctx.strokeStyle = '#1d1712';
+    ctx.lineWidth = 0.007;
+    seg(ctx, { x: 0.05, y: 0.034 }, { x: 0.083, y: 0.031 });
+    ctx.strokeStyle = '#8a4f3c';
+    ctx.lineWidth = 0.006;
+    seg(ctx, { x: 0.072, y: -0.058 }, { x: 0.093, y: -0.056 });
+    ctx.restore();
+  }
+
+  /* 호완을 벗은 팔뚝과 주먹 — 도복 소매가 팔뚝 반쯤까지 덮음 */
+  function bareArm(ctx, elbow, hand, C, far) {
+    const v = unit(hand.x - elbow.x, hand.y - elbow.y);
+    ctx.strokeStyle = far ? COLORS.skinShade : COLORS.skin;
+    ctx.lineWidth = 0.068;
+    seg(ctx, elbow, hand);
+    ctx.strokeStyle = far ? C.shade : C.dogi;
+    ctx.lineWidth = 0.104;
+    seg(ctx, { x: elbow.x - v.x * 0.02, y: elbow.y - v.y * 0.02 }, { x: elbow.x + v.x * 0.11, y: elbow.y + v.y * 0.11 });
+    ctx.fillStyle = far ? COLORS.skinShade : COLORS.skin;
+    ctx.beginPath();
+    ctx.ellipse(hand.x + v.x * 0.012, hand.y + v.y * 0.012, 0.046, 0.04, Math.atan2(v.y, v.x), 0, TAU);
+    ctx.fill();
+  }
+
+  /* 메달 — 목에 건 끈과 가슴 앞 금메달 (몸통 틀) */
+  function medal(ctx, J, C) {
+    ctx.save();
+    ctx.translate(J.hip.x, J.hip.y);
+    ctx.rotate(-J.lean);
+    ctx.strokeStyle = '#b3261e';
+    ctx.lineWidth = 0.026;
+    ctx.beginPath();
+    ctx.moveTo(0.0, 0.56);
+    ctx.quadraticCurveTo(0.13, 0.5, 0.165, 0.385);
+    ctx.stroke();
+    ctx.strokeStyle = '#2a4f9e';
+    ctx.lineWidth = 0.01;
+    ctx.beginPath();
+    ctx.moveTo(0.0, 0.56);
+    ctx.quadraticCurveTo(0.13, 0.5, 0.165, 0.385);
+    ctx.stroke();
+    const g = ctx.createRadialGradient(0.158, 0.36, 0.005, 0.168, 0.35, 0.045);
+    g.addColorStop(0, '#fff3b0');
+    g.addColorStop(0.55, '#e3b53a');
+    g.addColorStop(1, '#9c7314');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0.168, 0.35, 0.04, 0, TAU);
+    ctx.fill();
+    ctx.strokeStyle = '#7a5a10';
+    ctx.lineWidth = 0.006;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /* 손에 든 것 — 상장(펼친 종이)·트로피(금빛 잔). 두 손 사이 가운데에 */
+  function held(ctx, J, what) {
+    const hx = (J.lh.x + J.rh.x) / 2 + 0.03, hy = (J.lh.y + J.rh.y) / 2;
+    ctx.save();
+    ctx.translate(hx, hy);
+    if (what === 'cert') {
+      ctx.rotate(0.08);
+      ctx.fillStyle = '#7a1d18';
+      shape(ctx, [{ x: -0.02, y: -0.16 }, { x: 0.035, y: -0.16 }, { x: 0.035, y: 0.2 }, { x: -0.02, y: 0.2 }]);
+      ctx.fill();
+      ctx.fillStyle = '#f7f1e2';
+      shape(ctx, [{ x: 0.0, y: -0.15 }, { x: 0.03, y: -0.15 }, { x: 0.03, y: 0.19 }, { x: 0.0, y: 0.19 }]);
+      ctx.fill();
+    } else if (what === 'trophy') {
+      const gold = ctx.createLinearGradient(-0.12, 0, 0.12, 0);
+      gold.addColorStop(0, '#9c7314');
+      gold.addColorStop(0.45, '#ffe48a');
+      gold.addColorStop(1, '#a87c1a');
+      ctx.fillStyle = '#3a2414';
+      shape(ctx, [{ x: -0.07, y: -0.04 }, { x: 0.07, y: -0.04 }, { x: 0.06, y: 0.05 }, { x: -0.06, y: 0.05 }]);
+      ctx.fill();
+      ctx.fillStyle = gold;
+      shape(ctx, [{ x: -0.025, y: 0.05 }, { x: 0.025, y: 0.05 }, { x: 0.018, y: 0.15 }, { x: -0.018, y: 0.15 }]);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(-0.11, 0.33);
+      ctx.quadraticCurveTo(-0.1, 0.17, 0.0, 0.15);
+      ctx.quadraticCurveTo(0.1, 0.17, 0.11, 0.33);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#c99a2e';
+      ctx.lineWidth = 0.016;
+      ctx.beginPath();
+      ctx.ellipse(-0.115, 0.26, 0.035, 0.05, 0, Math.PI * 0.5, Math.PI * 1.5);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.ellipse(0.115, 0.26, 0.035, 0.05, 0, -Math.PI * 0.5, Math.PI * 0.5);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,250,220,0.8)';
+      ctx.lineWidth = 0.01;
+      seg(ctx, { x: -0.06, y: 0.3 }, { x: -0.045, y: 0.2 });
+    }
+    ctx.restore();
+  }
+
   /* 죽도 — pommel 자루 끝, d 방향, S 치수(SHINAI 또는 이도류 짧은 칼 SHORT) */
   function shinai(ctx, pommel, d, S = SHINAI) {
     const dl = Math.hypot(d.x, d.y) || 1;
@@ -516,20 +671,25 @@ const FighterArt = (() => {
     // 이도류 짧은 칼은 왼손에 — 왼손이 카메라 쪽(왼쪽을 보는 선수)이면 몸 앞에, 아니면 몸 뒤에 그림
     // 큰 칼도 허리에 차거나 왼손에 내려 들어 칼끝이 뒤로 가 있으면(yaw가 크게 −) 몸 왼쪽에 있음 — 오른쪽을 보는 선수는 몸 뒤에 그림
     const swordBack = nearRight && (f.pose.yaw || 0) < -1.4;
+    const sword = !f.noSword, bare = !!f.menOff;
+    const arm = (a, far) => (bare ? bareArm(ctx, a.elbow, a.hand, C, far) : kote(ctx, a.elbow, a.hand, far));
 
     ribbon(ctx, J, C, f);
-    if (swordBack) shinai(ctx, J.pommel, J.dir);
+    if (sword && swordBack) shinai(ctx, J.pommel, J.dir);
     leg(ctx, farLeg.hip, farLeg.knee, farLeg.ankle, farLeg.heel, C, true);
-    if (nito && nearRight) shinai(ctx, J.pommel2, J.dir2, SHORT);
+    if (sword && nito && nearRight) shinai(ctx, J.pommel2, J.dir2, SHORT);
     sleeve(ctx, J.shoulder, farArm.elbow, C, true);
-    kote(ctx, farArm.elbow, farArm.hand, true);
+    arm(farArm, true);
     leg(ctx, nearLeg.hip, nearLeg.knee, nearLeg.ankle, nearLeg.heel, C, false);
     torso(ctx, J, C, look);
-    men(ctx, J, look, f);
-    if (!swordBack) shinai(ctx, J.pommel, J.dir);
-    if (nito && !nearRight) shinai(ctx, J.pommel2, J.dir2, SHORT);
+    if (bare) bareHead(ctx, J, C);
+    else men(ctx, J, look, f);
+    if (f.medal) medal(ctx, J, C);
+    if (f.holding) held(ctx, J, f.holding);
+    if (sword && !swordBack) shinai(ctx, J.pommel, J.dir);
+    if (sword && nito && !nearRight) shinai(ctx, J.pommel2, J.dir2, SHORT);
     sleeve(ctx, J.shoulder, nearArm.elbow, C, false);
-    kote(ctx, nearArm.elbow, nearArm.hand, false);
+    arm(nearArm, false);
     ctx.restore();
   }
 

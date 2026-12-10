@@ -3,6 +3,7 @@
  * 터치 조작 — 휴대폰·태블릿 화면 위 조작. 키보드와 같은 키 입력으로 바꿔 넘기므로 판정·NPC는 그대로
  *  왼쪽 아무 데나: 이동 막대 (손가락이 닿은 자리에 생김) — 좌우 = 앞뒤, 위아래 = 옆걸음
  *  오른쪽: 머리·손목·허리 버튼, 막기는 누르는 동안. 막기에서 허리로 손가락을 밀어도 눌림 (받아허리)
+ *         손목에서 머리로 손가락을 밀거나 둘을 함께 누르면 손목머리. 찌름 버튼은 중단일 때만 보이고 게이지가 차면 밝아짐
  *  오른쪽 위: 일시정지
  * 화면을 손가락으로 만지면 터치 조작으로, 게임 키를 누르면 키보드 조작으로 바뀜.
  * 처음에는 손가락이 주된 입력인 기기(휴대폰·태블릿)면 터치 조작.
@@ -17,12 +18,13 @@ const Touch = (() => {
     { code: 'KeyJ', label: '손목', x: 1094, y: 522, r: 48 },
     { code: 'KeyL', label: '허리', x: 1190, y: 616, r: 48 },
     { code: 'Space', label: '막기', x: 996, y: 620, r: 58, hold: true },
+    { code: 'KeyI', label: '찌름', x: 996, y: 438, r: 44, tsuki: true },
   ];
-  const DO_BTN = BUTTONS[2];
+  const DO_BTN = BUTTONS[2], TSUKI_BTN = BUTTONS[4];
   for (const b of BUTTONS) b.n = 0;            // 누르고 있는 손가락 수
   const PAUSE = { x: 1234, y: 46, r: 26 };
   const DIRS = ['KeyA', 'KeyD', 'KeyW', 'KeyS'];
-  const KEYBOARD = new Set([...DIRS, 'KeyJ', 'KeyK', 'KeyL', 'Space', 'Enter', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+  const KEYBOARD = new Set([...DIRS, 'KeyJ', 'KeyK', 'KeyL', 'KeyI', 'Space', 'Enter', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
   const dirs = {};
   const stick = { id: null, ox: STICK.x, oy: STICK.y, x: STICK.x, y: STICK.y };
   const fingers = new Map();                   // 손가락(pointerId) → 누르고 있는 버튼
@@ -39,14 +41,20 @@ const Touch = (() => {
 
   /* 플레이어가 직접 하는 시합이 멈추지 않고 진행 중일 때만 조작을 받음 */
   function live() {
-    const m = Game.scene === MatchScene && MatchScene.match;
+    const m = Game.scene && Game.scene.match;
     return !!(m && !m.paused && !m.done && m.player && !m.ai.has(m.player));
   }
 
+  /* 찌름 버튼은 중단 선수만 */
+  function tsukiShown() {
+    const m = Game.scene && Game.scene.match;
+    return !!(m && m.player && m.player.canTsuki);
+  }
   /* 닿은 자리에서 가장 가까운 버튼 — 버튼 반지름의 tol배 안쪽만 */
   function nearest(p, tol) {
     let best = null, bd = tol;
     for (const b of BUTTONS) {
+      if (b.tsuki && !tsukiShown()) continue;
       const d = Math.hypot(p.x - b.x, p.y - b.y) / b.r;
       if (d < bd) { best = b; bd = d; }
     }
@@ -201,7 +209,9 @@ const Touch = (() => {
     }
     circle(ctx, bx + kx, by + ky, STICK.knob, act ? 'rgba(246,236,216,0.62)' : 'rgba(246,236,216,0.3)', 'rgba(26,20,16,0.4)', 2);
     // 기술 버튼 — 누르는 동안 붉게
+    const P = m.player;
     for (const b of BUTTONS) {
+      if (b.tsuki) { drawTsuki(ctx, b, P, m, dim); continue; }
       const down = b.n > 0;
       const fill = down ? 'rgba(179,38,30,0.8)' : b.hold ? 'rgba(28,40,72,0.52)' : 'rgba(22,14,9,0.46)';
       circle(ctx, b.x, b.y, b.r * (down ? 0.94 : 1), fill, 'rgba(246,236,216,0.62)', 2.5);
@@ -219,6 +229,24 @@ const Touch = (() => {
     ctx.fillRect(PAUSE.x - 9, PAUSE.y - 10, 6, 20);
     ctx.fillRect(PAUSE.x + 3, PAUSE.y - 10, 6, 20);
     ctx.restore();
+  }
+
+  /* 찌름 버튼 — 게이지만큼 둘레가 차오르고, 가득 차면 붉게 빛남 */
+  function drawTsuki(ctx, b, P, m, dim) {
+    if (!P.canTsuki) return;
+    const ready = P.tsukiReady, down = b.n > 0;
+    circle(ctx, b.x, b.y, b.r * (down ? 0.94 : 1), down ? 'rgba(179,38,30,0.85)' : ready ? 'rgba(150,30,22,0.62)' : 'rgba(22,14,9,0.3)', ready ? 'rgba(255,236,200,0.9)' : 'rgba(246,236,216,0.35)', 2.5);
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = ready ? '#ffd27a' : 'rgba(246,236,216,0.75)';
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.r + 7, -Math.PI / 2, -Math.PI / 2 + (Math.PI * 2 * P.gauge) / TSUKI.max);
+    ctx.stroke();
+    if (ready) {
+      ctx.globalAlpha = dim * (0.55 + 0.45 * Math.sin(m.time * 9));
+      circle(ctx, b.x, b.y, b.r + 13, null, '#ffb347', 3);
+      ctx.globalAlpha = dim;
+    }
+    brushText(ctx, b.label, b.x, b.y + 2, 22, { color: ready ? '#fff6e0' : 'rgba(246,236,216,0.55)' });
   }
 
   return {

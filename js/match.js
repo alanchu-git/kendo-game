@@ -2,6 +2,11 @@
 /*
  * 시합 — 진행(례·존거·시작·중지·두판째·승부·승·연장), 타격 판정, 장외·반칙·상쇄, 헤어져, 연출, 화면 표시
  * 시간 규칙: 경기 시간은 '시작/계속/두판째/승부' 뒤 싸우는 동안에만 흐르고, '중지'·득점 뒤에는 멈춥니다.
+ * 선택(o): draw — 단체전 개인 시합(시간이 끝나 판 수가 같으면 비김), sudden — 대표전(처음부터 시간 제한 없이 한 판 승부),
+ *          label — 기록판 가운데·소개 글에 쓸 이름 (없으면 회전 이름)
+ *          home — 플레이어가 없는 시합(단체전 팀 동료의 시합)에서 우리 편 'L'|'R' — 이기고 진 가락을 그쪽 편에서 울림
+ *          drawExtra(ctx, match) — 기록판 아래에 더 그릴 것 (단체전 팀 성적·건너뛰기 단추)
+ *          time — 경기 시간(초). 없으면 CONFIG.MATCH_TIME (단체전은 TEAM_MATCH_TIME)
  */
 
 class Match {
@@ -24,9 +29,11 @@ class Match {
     this.refs = new Referees();
     this.time = 0;        // 실제 흐른 시간 (진행 일정용)
     this.gtime = 0;       // 경기 속 시간 (느린 화면·멈춤 반영)
-    this.clock = CONFIG.MATCH_TIME;
-    this.encho = false;
+    this.clock = o.time || CONFIG.MATCH_TIME;
+    this.timeTotal = this.clock;
+    this.encho = !!o.sudden;   // 대표전은 처음부터 한 판 승부
     this.enchoTime = 0;
+    this.label = o.label || ROUND_NAMES[this.round] || '';
     this.phase = 'intro'; // intro | fight | point | stop | end
     this.events = [];
     this.walks = [];
@@ -45,7 +52,7 @@ class Match {
     this.lastJudge = null;
     this.markerT = 0;
     this.introCard = 0;
-    this.held = { kote: false, men: false, do: false };
+    this.held = { kote: false, men: false, do: false, tsuki: false };
     this.order = 1;          // 백(왼쪽 선수)이 화면 왼쪽에 있으면 1, 빠져나가서 서로 자리가 바뀌었으면 −1
     this.tsubaOn = false;    // 코등이 싸움 중
     this.bindT = 0;          // 헤어져 시계 — 코등이 싸움이 시작된 뒤 붙어 있던 시간
@@ -195,16 +202,19 @@ class Match {
     const key = def.openKey();
     const behind = def.facing === att.facing;   // 등 뒤 (빠져나간 뒤 아직 돌아서지 않음) — 타격 부위가 없음
     let open = (OPENNESS[key] || OPENNESS.idle)[type];
-    // 막기 자세라도 칼이 아직 그 부위로 옮겨 가지 못했으면 막지 못함
-    if (key === 'guard' && type !== 'do' && !def.guardCovers(type)) open = OPENNESS.idle[type] + 0.15;
+    // 막기 자세라도 칼이 아직 그 부위로 옮겨 가지 못했으면 막지 못함 (찌름은 막기로 막지 못하고 손이 올라가 목이 열림 — 표대로)
+    if (key === 'guard' && type !== 'do' && type !== 'tsuki' && !def.guardCovers(type)) open = OPENNESS.idle[type] + 0.15;
     if (STANCE_KEYS.has(key)) open = Math.min(1, open * ST.open[type]);   // 자세마다 열린 부위가 다름 (상단은 손목·허리, 이도류는 허리)
+    // 손목머리 — 허수 손목에 칼이 끌려 내려간 상대는 겨눔·막기·받아허리 어느 쪽이든 머리가 열리고, 칼끝에 걸리지도 않음
+    const fooled = !!a.kotemen && def.fooledT > 0 && (STANCE_KEYS.has(key) || key === 'guard' || key === 'kaeshi');
+    if (fooled) open = OPENNESS.fooled[type];
     let contact = contactOf(A, err, dz);
     const ds = distScore(A, err);
     const at = A.alignTol || 0.12;   // 이만큼 옆으로 어긋나도 괜찮음 (허리는 옆으로 베므로 넉넉함)
     const al = dz <= at ? 1 : dz <= at + 0.2 ? lerp(1, 0.35, (dz - at) / 0.2) : lerp(0.35, 0.15, clamp((dz - at - 0.2) / 0.08, 0, 1));
     let blocked = open === 0 && contact !== 'whiff', parried = false;
     if (blocked) contact = 'deflect';   // 막혔다 (막기·받아허리)
-    else if (contact === 'hit' && type !== 'do' && ST.parry && ST.parry.keys.includes(key) && ds * al < ST.parry[type]) {
+    else if (contact === 'hit' && type !== 'do' && !fooled && ST.parry && ST.parry.keys.includes(key) && ds * al < (ST.parry[type] || 0)) {
       contact = 'deflect';              // 겨눈 칼끝에 걸림. 이도류는 짧은 칼이 걸어 막음 — 막아 낸 것으로 침
       if (ST.parry.block) blocked = parried = true;
     }
@@ -215,7 +225,7 @@ class Match {
     const F = CONFIG.FLAG;
     const scored = contact === 'hit' || contact === 'graze';
     const flags = scored ? (q >= F.three ? 3 : q >= F.two ? 2 : q >= F.one ? 1 : 0) : 0;
-    return { type, contact, q, flags, dist, err, dz, ds, al, open, key, back: a.back, kaeshi: a.kaeshi, blocked, parried, perfect, behind };
+    return { type, contact, q, flags, dist, err, dz, ds, al, open, key, back: a.back, kaeshi: a.kaeshi, kotemen: !!a.kotemen, fooled, blocked, parried, perfect, behind };
   }
 
   onImpact(att, def) {
@@ -223,7 +233,10 @@ class Match {
     const a = att.attack;
     a.result = J;
     this.lastJudge = J;
-    this.kiai(att, TARGETS[J.type].name + '!');
+    this.kiai(att, (a.kotemen ? '손목머리' : TARGETS[J.type].name) + '!');
+    // 타격 게이지 — 칼이 닿은 공격 시도(헛친 것은 빼고, 찌름 자신도 빼고)와 막아 낸 것마다 한 칸
+    if (J.contact !== 'whiff' && J.type !== 'tsuki') this.gain(att);
+    if (J.contact === 'deflect') this.gain(def);
     if (!a.back) Sound.fx.stomp(undefined, 0.8);
     const hp = def.targetPoint(J.type);
     if (J.contact === 'hit') {
@@ -251,6 +264,20 @@ class Match {
     if (this.phase !== 'fight') return;
     if (J.flags >= 2) this.queuePoint(att, def, J);
     else if (J.flags === 1) this.refs.one(this.sideOf(att));
+  }
+
+  gain(f) {
+    const was = f.tsukiReady;
+    f.addGauge(1);
+    if (!was && f.tsukiReady && f === this.player) this.note(f, Touch.on ? '찌름 준비!' : '찌름 준비 — I!', true);
+  }
+
+  /* 손목머리의 허수 손목이 닿음 — 득점은 없고, 상대 칼(막기)을 손목 쪽으로 끌어내림 */
+  onFeint(att, def) {
+    Sound.fx.tap();
+    def.fooledT = KOTEMEN.fool;
+    if (def.guard) { def.guard.type = 'kote'; def.guard.typeT = 0; }
+    if (def === this.player) this.note(def, '손목은 허수 — 머리가 온다!', false);
   }
 
   queuePoint(att, def, J) {
@@ -410,6 +437,8 @@ class Match {
       if (a !== b) {
         const w = a > b ? this.left : this.right;
         this.backToLines(1.0, () => this.finish(w));
+      } else if (this.o.draw) {
+        this.backToLines(1.0, () => this.finish(null));   // 단체전 — 비김
       } else {
         this.backToLines(1.0, () => {   // 비기면 연장 — 시간 제한 없이 먼저 한 판 (제7조)
           this.encho = true;
@@ -424,10 +453,16 @@ class Match {
     this.endAt = this.time;
     this.winner = winner;
     this.clearEvents();
-    this.refs.win(this.sideOf(winner));
-    this.say(CALLS.win, { dur: 2.0, side: winner, big: true });
+    if (winner) {
+      this.refs.win(this.sideOf(winner));
+      this.say(CALLS.win, { dur: 2.0, side: winner, big: true });
+    } else {
+      this.refs.hikiwake();   // 비김 — 주심이 두 깃발을 앞 위에서 엇갈림
+      this.say(CALLS.draw, { dur: 2.0, big: true });
+    }
     Sound.fx.hyoshigi();
-    if (this.player) Sound.jingle(winner === this.player ? 'win' : 'lose');
+    const home = this.player || (this.o.home === 'L' ? this.left : this.o.home === 'R' ? this.right : null);
+    if (home && winner) Sound.jingle(winner === home ? 'win' : 'lose');
     // 개시선에서 존거해 납도 → 대도한 채 천천히 일어나 작게 다섯 걸음 물러남 → 제도로 서로 례
     this.seq([
       [1.6, () => { this.refs.lower(); this.posture('sonkyo'); }],
@@ -458,6 +493,9 @@ class Match {
     const p = this.player || this.left, o = this.other(p);
     return {
       winner: this.winner,
+      draw: !this.winner && !this.forfeited,
+      leftPoints: this.left.points.slice(),
+      rightPoints: this.right.points.slice(),
       playerWon: this.winner === p,
       forfeited: !!this.forfeited,
       playerPoints: p.points.slice(),
@@ -492,10 +530,10 @@ class Match {
     if (this.player && !this.ai.has(this.player)) {
       const pin = Input.player();
       if (sdt === 0) {
-        for (const k of ['kote', 'men', 'do']) if (pin[k]) this.held[k] = true;
+        for (const k of ['kote', 'men', 'do', 'tsuki']) if (pin[k]) this.held[k] = true;
         this.player.input = emptyInput();
       } else {
-        for (const k of ['kote', 'men', 'do']) { pin[k] = pin[k] || this.held[k]; this.held[k] = false; }
+        for (const k of ['kote', 'men', 'do', 'tsuki']) { pin[k] = pin[k] || this.held[k]; this.held[k] = false; }
         this.player.input = fight ? pin : emptyInput();
       }
     }
@@ -508,6 +546,12 @@ class Match {
       this.updateWalks(sdt);
       this.left.update(sdt, this.right, this);
       this.right.update(sdt, this.left, this);
+      const P = this.player;
+      if (P && P.denied) {
+        const left = TSUKI.max - P.gauge;
+        this.note(P, P.denied === 'stance' ? '찌름은 중단 자세만' : P.denied === 'close' ? '붙어서는 찌를 수 없다' : `찌름 게이지 — ${left}칸 더`, false);
+        P.denied = null;
+      }
       this.resolveBodies();
       this.updateFacing();
       this.updateTsuba(sdt);
@@ -610,6 +654,9 @@ class Match {
       case 'deflect': text = J.perfect ? '튕겨났다' : J.parried ? '짧은 칼에 걸림' : J.blocked ? (J.key === 'kaeshi' ? '받혔다' : '막혔다') : '겨눈 칼에 걸림'; break;
       default:
         if (J.flags >= 2 && J.kaeshi) { text = '받아허리!'; good = true; }
+        // 손목머리·찌름은 기합(손목머리!·찌름!)과 글자가 겹치지 않게 '— 완벽!/유효'를 붙임
+        else if (J.flags >= 2 && J.kotemen) { text = J.flags >= 3 ? '손목머리 — 완벽!' : '손목머리 — 유효'; good = true; }
+        else if (J.flags >= 2 && J.type === 'tsuki') { text = J.flags >= 3 ? '찌름 — 완벽!' : '찌름 — 유효'; good = true; }
         else if (J.flags >= 3) { text = '완벽!'; good = true; }
         else if (J.flags === 2) { text = '유효'; good = true; }
         else if (J.al < 0.8) text = '옆으로 어긋남';
@@ -678,6 +725,7 @@ class Match {
       ctx.fillRect(0, 0, CONFIG.W, CONFIG.H);
     }
     this.drawScoreboard(ctx);
+    if (this.o.drawExtra) this.o.drawExtra(ctx, this);
     this.drawGauge(ctx);
     this.drawHelp(ctx);
     Touch.draw(ctx, this);
@@ -771,7 +819,7 @@ class Match {
     const str = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
     const low = !this.encho && this.clock <= 30;
     brushText(ctx, str, cx, top + 40, 38, { color: low ? COLORS.red : COLORS.ink });
-    brushText(ctx, this.encho ? '연장' : (ROUND_NAMES[this.round] || ''), cx, top + 74, 18, { color: '#5a4630', weight: 'normal' });
+    brushText(ctx, this.encho ? (this.o.sudden ? CALLS.daihyo : '연장') : this.label, cx, top + 74, 18, { color: '#5a4630', weight: 'normal' });
     this.drawSide(ctx, this.left, -1, x0, top, w);
     this.drawSide(ctx, this.right, 1, x0, top, w);
     ctx.restore();
@@ -823,11 +871,11 @@ class Match {
     if (!this.player || (this.phase !== 'fight' && this.phase !== 'point')) return;
     const p = this.player, o = this.other(p);
     const d = (o.x - p.x) * p.facing, dz = Math.abs(o.z - p.z);
-    const x0 = 470, x1 = 850, y = 664, lo = 0.6, hi = 3.4;
+    const x0 = 470, x1 = 850, y = 652, lo = 0.6, hi = 3.4;
     const X = (m) => lerp(x0, x1, (clamp(m, lo, hi) - lo) / (hi - lo));
     ctx.save();
     ctx.fillStyle = 'rgba(22,14,9,0.62)';
-    roundRect(ctx, x0 - 90, y - 38, x1 - x0 + 130, 84, 10);
+    roundRect(ctx, x0 - 90, y - 38, x1 - x0 + 130, 100, 10);
     ctx.fill();
     // 내 자세의 기술 수치 — 상대 자세 때문에 부위가 옮겨 갔으면 그만큼 맞는 거리도 옮김 (상단은 더 멀리서 침)
     const sp = (t) => Object.assign({}, p.spec(t), { ideal: p.spec(t).ideal + o.targetShift(t) });
@@ -838,15 +886,21 @@ class Match {
       ctx.fillStyle = c;
       ctx.fillRect(X(a), y - 4, X(b) - X(a), 9);
     }
-    const keys = Touch.on ? ['', '', ''] : [' J', ' K', ' L'];
-    [['kote', '손목' + keys[0]], ['men', '머리' + keys[1]], ['do', '허리' + keys[2]]].forEach(([type, label], i) => {
-      const yy = y + 15 + i * 8;
-      for (const back of [true, false]) {
-        const [a, b] = perfectWindow(sp(type), back);
-        ctx.fillStyle = back ? 'rgba(240,225,190,0.32)' : 'rgba(240,225,190,0.85)';
+    // 기술마다 완벽한 거리 — 손목머리는 허수 손목이 닿는 거리(머리만 칠 때보다 멀리서 시작), 찌름은 중단만
+    const keys = Touch.on ? { kote: '', men: '', do: '', km: '', tsuki: '' } : { kote: ' J', men: ' K', do: ' L', km: ' J+K', tsuki: ' I' };
+    const kmSpec = Object.assign({}, p.kotemenSpec(), { ideal: p.kotemenSpec().ideal + o.targetShift('kote') });
+    const rows = [['kote', '손목', sp('kote')], ['men', '머리', sp('men')], ['do', '허리', sp('do')], ['km', '손목머리', kmSpec]];
+    if (p.canTsuki) rows.push(['tsuki', '찌름', sp('tsuki')]);
+    const rs = 10.5;   // 줄 간격 — 글자 10px가 겹치지 않게
+    rows.forEach(([k, name, spec], i) => {
+      const yy = y + 13 + i * rs;
+      const dimRow = k === 'tsuki' && !p.tsukiReady;
+      for (const back of k === 'km' ? [false] : [true, false]) {
+        const [a, b] = perfectWindow(spec, back);
+        ctx.fillStyle = back ? 'rgba(240,225,190,0.32)' : k === 'tsuki' ? (dimRow ? 'rgba(240,225,190,0.25)' : '#ffb347') : 'rgba(240,225,190,0.85)';
         ctx.fillRect(X(a), yy - 1.5, X(b) - X(a), 3);
       }
-      brushText(ctx, label, x0 - 10, yy, 11, { align: 'right', color: '#e9dcc0', weight: 'normal' });
+      brushText(ctx, name + keys[k], x0 - 10, yy, 10, { align: 'right', color: dimRow ? 'rgba(233,220,192,0.45)' : '#e9dcc0', weight: 'normal' });
     });
     const mx = X(d);
     const off = dz > 0.15;
@@ -857,12 +911,40 @@ class Match {
     ctx.lineTo(mx + 7, y - 17);
     ctx.closePath();
     ctx.fill();
-    ctx.fillRect(mx - 1, y - 6, 2, 38);
+    ctx.fillRect(mx - 1, y - 6, 2, 13 + rows.length * rs);
     let label = d < mlo ? '근간 — 빼면서 치기 거리' : d <= mhi ? '일족일도 — 칠 거리' : '원간 — 먼 거리';
     if (off) label = '옆으로 어긋남 — 같은 줄로 맞추기';
     if (p.tsuba) label = '코등이 싸움 — 빼면서 치기 · 밀기';
     brushText(ctx, label, clamp(mx, x0 + 90, x1 - 90), y - 28, Touch.on ? 21 : 14, { color: off ? '#f0b85a' : '#f6ecd8', weight: 'normal' });
     brushText(ctx, '거리', x0 - 62, y + 1, 15, { color: '#cdb994', weight: 'normal' });
+    ctx.restore();
+    if (p.canTsuki) this.drawTsukiGauge(ctx, p, x0 - 90, y - 38);
+  }
+
+  /* 타격 게이지(찌름) — 거리 막대 위 왼쪽. 칸이 다 차면 붉게 빛나며 '찌름 I' */
+  drawTsukiGauge(ctx, p, x, yb) {
+    const n = TSUKI.max, w = 196, h = 30, y = yb - h - 6, ready = p.tsukiReady;
+    ctx.save();
+    ctx.fillStyle = ready ? 'rgba(120,24,16,0.78)' : 'rgba(22,14,9,0.62)';
+    roundRect(ctx, x, y, w, h, 8);
+    ctx.fill();
+    if (ready) {
+      ctx.globalAlpha = 0.55 + 0.45 * Math.sin(this.time * 9);
+      ctx.strokeStyle = '#ffb347';
+      ctx.lineWidth = 2.5;
+      roundRect(ctx, x, y, w, h, 8);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    brushText(ctx, Touch.on ? '찌름' : '찌름 I', x + 12, y + h / 2 + 1, 14, { align: 'left', color: ready ? '#fff1d6' : '#cdb994', weight: 'normal' });
+    for (let i = 0; i < n; i++) {
+      const cx = x + 86 + i * 22, cy = y + h / 2;
+      ctx.fillStyle = i < p.gauge ? (ready ? '#ffcf6e' : '#e9dcc0') : 'rgba(233,220,192,0.18)';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 7); ctx.lineTo(cx + 7, cy); ctx.lineTo(cx, cy + 7); ctx.lineTo(cx - 7, cy);
+      ctx.closePath();
+      ctx.fill();
+    }
     ctx.restore();
   }
 
@@ -878,7 +960,7 @@ class Match {
     const a = Math.min(clamp(t / 0.3, 0, 1), clamp(this.introCard / 0.5, 0, 1));
     const cx = CONFIG.W / 2, cy = 310;
     inkSwipe(ctx, cx, cy, 760, 160, '#15100c', 77, 0.96 * a);   // 뒤쪽 대회 현수막 글씨가 비치지 않게 진하게
-    brushText(ctx, ROUND_NAMES[this.round] || '', cx, cy - 30, 56, { color: '#f4ead6', alpha: a });
+    brushText(ctx, this.o.sudden ? CALLS.daihyo : this.label, cx, cy - 30, this.label.length > 6 ? 44 : 56, { color: '#f4ead6', alpha: a });
     const L = this.left, R = this.right;
     const tag = (f) => COLORS[f.color].name + (f.stance !== 'chudan' ? ' · ' + STANCES[f.stance].name : '');
     brushText(ctx, `${L.name} (${tag(L)})   對   ${R.name} (${tag(R)})`, cx, cy + 34, 26, { color: '#f4ead6', alpha: a, weight: 'normal' });

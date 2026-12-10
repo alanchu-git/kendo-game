@@ -3,6 +3,7 @@
  * 시작 — 화면 크기 맞춤, 고정 간격(1/60초) 게임 루프, 마우스·터치, 시험용 주소 옵션
  *  ?touch=1  터치 조작을 늘 보임 (0이면 늘 숨김, 없으면 기기에 따라 저절로)
  *  ?auto=1   플레이어도 NPC가 조종 (전체 흐름 자동 시험)
+ *  ?mode=solo / ?mode=team  처음 종목 고르기를 건너뜀 (개인전 / 단체전)
  *  ?speed=4  게임 속도 배수 (시험용)
  *  ?debug    판정 수치 표시
  */
@@ -24,7 +25,7 @@
     View.scale = cw / CONFIG.W;
     for (const b of TEXT_BOXES) b.layout();
     // 휴대폰을 세로로 들면 '가로로 돌려 주세요'가 덮으므로 시합은 멈춤
-    if (Touch.portrait() && Game.scene === MatchScene) MatchScene.pause();
+    if (Touch.portrait() && Game.scene && Game.scene.pause) Game.scene.pause();
   }
   addEventListener('resize', resize);
   resize();
@@ -54,11 +55,11 @@
   });
   canvas.addEventListener('pointercancel', () => { Game.mouse.x = Game.mouse.y = -1; });
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && Game.scene === MatchScene) MatchScene.pause();
+    if (document.hidden && Game.scene && Game.scene.pause) Game.scene.pause();
   });
 
   for (const b of TEXT_BOXES) b.init();
-  Game.go(TitleScene);
+  Game.go(ModeScene);
 
   let last = performance.now(), acc = 0;
   function frame(now) {

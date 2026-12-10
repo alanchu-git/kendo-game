@@ -1,6 +1,6 @@
 'use strict';
 /*
- * 검도 대전 — 게임 설정
+ * 전국 사회인 검도 대회 — 게임 설정
  * 숫자만 바꿔도 룰·난이도·속도를 조정할 수 있습니다. (시간 = 초, 거리 = m)
  */
 
@@ -74,6 +74,8 @@ const CALLS = {
   wakare: '헤어져',
   hansoku: (n) => `반칙 ${n}번`,
   cancel: '상쇄',         // 동시 반칙
+  draw: '비김',           // 단체전 개인 시합 — 시간이 끝나 판 수가 같음 (주심은 두 깃발을 앞 위에서 엇갈림)
+  daihyo: '대표전',
 };
 
 /*
@@ -85,14 +87,30 @@ const SIDE = {
   blue:  { flag: '#2b63cc', flagEdge: '#173f8a', flagName: '청' },
 };
 
+const GAME_NAME = '전국 사회인 검도 대회';
 const TOURNAMENT_NAME = '제27회 전국 사회인 검도 대회';
 const ROUND_NAMES = ['32강', '16강', '8강', '4강', '결승'];
 
-/* 타격 부위 — mark는 득점 기록판 표시 (규칙 운영요령: ㉤ 머리, ㉦ 손목, ㉭ 허리, ㉥ 반칙) */
+/* 단체전 — 3인조(선봉·중견·주장) 16팀, 16강부터 결승까지 네 경기 (대한검도회 규칙 제8조 승자수법)
+ *  이긴 사람 수 → 같으면 딴 판 수 → 같으면 대표전(시간 제한 없이 한 판 승부, 플레이어가 나감)
+ *  단체전 개인 시합은 시간이 끝나 판 수가 같으면 비김 (연장 없음) */
+const TEAM_POS = ['선봉', '중견', '주장'];
+const TEAM_ROUND_NAMES = ['16강', '8강', '4강', '결승'];
+const TEAM_ROUND_SKILL = [0.5, 1.5, 2.25, 3];   // 회전마다 상대 팀 실력 (자리마다 조금씩 다름 — team.js)
+const TEAM_MATCH_TIME = 180;   // 단체전 개인 시합 3분 — 규칙 제6조는 5분을 '기준'으로 하고 대회가 정함 (대표전은 시간 제한 없음)
+/* NPC끼리의 단체전 시합(팀 동료 대 상대)은 서로 신중하게 — 공격·데바나·받아치기를 줄이고 거리를 더 둠.
+ * 그대로 두면 NPC끼리는 1분도 안 돼 두 판이 나서 비김·대표전이 거의 생기지 않음. c는 실력에 따라 0(약함)~1(셈) */
+const TEAM_CALM = (c) => ({
+  aggression: lerp(0.45, 0.3, c), debana: lerp(0.45, 0.25, c), punish: lerp(0.55, 0.35, c),
+  precision: lerp(0.06, 0.14, c), hover: lerp(0.2, 0.3, c), aggr: lerp(0.6, 0.5, c),
+});
+
+/* 타격 부위 — mark는 득점 기록판 표시 (규칙 운영요령 표시 방법: ㉤ 머리, ㉦ 손목, ㉭ 허리, ㅉ 찌름, ㉥ 반칙) */
 const TARGETS = {
   kote: { name: '손목', mark: 'ㅅ', key: 'J' },
   men:  { name: '머리', mark: 'ㅁ', key: 'K' },
   do:   { name: '허리', mark: 'ㅎ', key: 'L' },
+  tsuki: { name: '찌름', mark: 'ㅉ', key: 'I' },
   hansoku: { name: '반칙', mark: 'ㅂ', key: '' },
 };
 
@@ -110,6 +128,8 @@ const ATTACKS = {
   kote: { startup: 0.10, impact: 0.18, total: 0.52, lungeStart: 0.05, lunge: 0.45, adj: 0.18, hiki: -0.40, ideal: 1.76, perfectTol: 0.09, validTol: 0.24, follow: 0.22 },
   men:  { startup: 0.14, impact: 0.24, total: 0.62, lungeStart: 0.07, lunge: 0.75, adj: 0.22, hiki: -0.45, ideal: 1.40, perfectTol: 0.09, validTol: 0.24, follow: 0.38 },
   do:   { startup: 0.17, impact: 0.29, total: 0.72, lungeStart: 0.09, lunge: 0.62, adj: 0.18, hiki: -0.40, ideal: 1.36, perfectTol: 0.09, validTol: 0.24, follow: 0.42, alignTol: 0.22 },
+  // 찌름 — 겨눈 칼끝을 그대로 상대 목(찌름막이)으로 곧게 뻗음. 가장 빠르지만 맞는 거리·줄이 좁음. 친 뒤 빠져나가지 않고 칼끝을 겨눈 채 물러남
+  tsuki: { startup: 0.07, impact: 0.15, total: 0.60, lungeStart: 0.04, lunge: 0.50, adj: 0.16, hiki: -0.35, ideal: 1.58, perfectTol: 0.07, validTol: 0.18, follow: 0, alignTol: 0.08 },
 };
 // alignTol: 옆으로 이만큼 어긋나도 제대로 맞음 (없으면 0.12). 허리는 옆으로 베므로 넉넉함. 여기에 0.28을 더한 것보다 어긋나면 헛침
 
@@ -119,41 +139,65 @@ const ATTACKS = {
  *  2) 상대가 머리·손목을 치는 중에 L — 받는 동안(최대 recvMax초) 머리·손목은 막혀 있고, 상대 칼을 받은 순간 cut초 뒤에 벰
  *  허리를 치는 기술이라 막기로는 막을 수 없음
  */
+/*
+ * 찌름 — 중단만 씀 (상단·이도류는 찌르지 않음). 타격 게이지가 가득(max) 차야 I로 나감, 쓰면 비워짐
+ *  게이지는 공격 시도(헛친 것 말고 칼이 닿은 것)와 막아 낸 것마다 한 칸. 한 시합 동안 남고 다음 시합에서 비워짐
+ */
+const TSUKI = { max: 5 };
+
+/*
+ * 손목머리 — J·K를 함께 누름 (window초 안에 둘 다 누르면 먼저 나간 기술이 손목머리로 바뀜)
+ *  손목은 허수(득점 없음): 빠르게 손목을 쳐 상대 칼·막기를 손목 쪽으로 끌어내리고(fool초 동안 머리로 못 돌아옴),
+ *  한 걸음 더 들어가며 머리를 침. 두 번 들어가니 머리만 칠 때보다 먼 거리에서 시작함
+ *  feint: 허수 손목 (자세별 손목 수치에서 바뀌는 값, idealAdd는 손목 맞는 거리에 더함)
+ *  men  : 이어 치는 머리 (자세별 머리 수치에서 바뀌는 값)
+ */
+const KOTEMEN = {
+  window: 0.12, fool: 0.28,
+  feint: { startup: 0.08, impact: 0.15, lungeStart: 0.03, lunge: 0.40, adj: 0.20, idealAdd: 0.14 },
+  men: { startup: 0.06, impact: 0.19, lungeStart: 0, lunge: 0.70, adj: 0.25, total: 0.58 },
+};
+
 const KAESHI = { recvMax: 0.30, cut: 0.12, after: 0.50, lunge: 0.15, adj: 0.35, hiki: -0.30, ideal: 1.20, perfectTol: 0.12, validTol: 0.30, follow: 0.55, alignTol: 0.30 };
 
 /*
  * 빈틈 — 맞는 사람이 무엇을 하고 있었는지에 따라 각 부위가 얼마나 열려 있는지 (0~1)
  *  idle: 중단 자세로 가만히 / fwd: 앞으로 들어오는 중 / back: 물러나는 중 / side: 옆걸음
  *  su_*: 공격하려고 칼을 드는 중 / act_*: 치는 중 / recover: 친 뒤 회복 중
+ *  찌름(tsuki): 가만히 겨눈 칼끝은 중심을 지켜 잘 안 들어감. 다가오는 순간(데바나)·칼을 드는 순간·막기(손을 들어 목이 열림)에 잘 들어감
  */
 const OPENNESS = {
-  idle:     { kote: 0.55, men: 0.53, do: 0.36 },
-  close:    { kote: 0.50, men: 0.50, do: 0.50 },
-  fwd:      { kote: 0.86, men: 0.84, do: 0.60 },
-  back:     { kote: 0.60, men: 0.62, do: 0.45 },
-  side:     { kote: 0.58, men: 0.60, do: 0.60 },
-  su_kote:  { kote: 0.60, men: 1.00, do: 0.75 },
-  su_men:   { kote: 1.00, men: 0.72, do: 1.00 },
-  su_do:    { kote: 0.92, men: 1.00, do: 0.50 },
-  act_kote: { kote: 0.60, men: 0.95, do: 0.75 },
-  act_men:  { kote: 0.85, men: 0.75, do: 0.95 },
-  act_do:   { kote: 0.85, men: 0.95, do: 0.55 },
-  recover:  { kote: 0.88, men: 0.92, do: 0.88 },
-  stun:     { kote: 0.90, men: 0.95, do: 0.90 },
-  // 막기: 손목·머리는 칼이 자동으로 옮겨 가 막음(0). 손을 들어 막는 동안 허리는 활짝 열림 — 허리는 막을 수 없음
-  guard:    { kote: 0.00, men: 0.00, do: 1.00 },
+  idle:     { kote: 0.55, men: 0.53, do: 0.36, tsuki: 0.45 },
+  close:    { kote: 0.50, men: 0.50, do: 0.50, tsuki: 0.25 },
+  fwd:      { kote: 0.86, men: 0.84, do: 0.60, tsuki: 0.95 },
+  back:     { kote: 0.60, men: 0.62, do: 0.45, tsuki: 0.55 },
+  side:     { kote: 0.58, men: 0.60, do: 0.60, tsuki: 0.55 },
+  su_kote:  { kote: 0.60, men: 1.00, do: 0.75, tsuki: 0.90 },
+  su_men:   { kote: 1.00, men: 0.72, do: 1.00, tsuki: 1.00 },
+  su_do:    { kote: 0.92, men: 1.00, do: 0.50, tsuki: 1.00 },
+  act_kote: { kote: 0.60, men: 0.95, do: 0.75, tsuki: 0.70 },
+  act_men:  { kote: 0.85, men: 0.75, do: 0.95, tsuki: 0.90 },
+  act_do:   { kote: 0.85, men: 0.95, do: 0.55, tsuki: 0.95 },
+  su_tsuki: { kote: 0.80, men: 0.85, do: 0.85, tsuki: 0.60 },
+  act_tsuki: { kote: 0.75, men: 0.80, do: 0.85, tsuki: 0.60 },
+  recover:  { kote: 0.88, men: 0.92, do: 0.88, tsuki: 0.80 },
+  stun:     { kote: 0.90, men: 0.95, do: 0.90, tsuki: 0.85 },
+  // 막기: 손목·머리는 칼이 자동으로 옮겨 가 막음(0). 손을 들어 막는 동안 허리는 활짝 열림 — 허리는 막을 수 없음. 손이 올라가 목(찌름)도 열림
+  guard:    { kote: 0.00, men: 0.00, do: 1.00, tsuki: 0.95 },
   // 받아허리로 상대 칼을 받는 중
-  kaeshi:   { kote: 0.00, men: 0.00, do: 0.90 },
+  kaeshi:   { kote: 0.00, men: 0.00, do: 0.90, tsuki: 0.90 },
   // 코등이 싸움 — 손이 붙어 있어 빈틈이 적음 / 밀어붙이는 중: 손이 올라가 허리가 열림 / 밀려서 무너짐: 손이 들려 머리·손목이 열림
-  tsuba:    { kote: 0.45, men: 0.50, do: 0.45 },
-  push:     { kote: 0.55, men: 0.55, do: 0.95 },
-  broken:   { kote: 0.82, men: 0.92, do: 0.60 },
+  tsuba:    { kote: 0.45, men: 0.50, do: 0.45, tsuki: 0.00 },
+  push:     { kote: 0.55, men: 0.55, do: 0.95, tsuki: 0.30 },
+  broken:   { kote: 0.82, men: 0.92, do: 0.60, tsuki: 0.80 },
+  // 손목머리의 허수 손목에 칼이 끌려 내려감 (겨눔·막기·받아허리로 받는 중이었어도) — 머리가 열림
+  fooled:   { kote: 0.40, men: 0.78, do: 0.70, tsuki: 0.60 },
   // 빠져나간 뒤 돌아서는 중
-  turn:     { kote: 0.85, men: 0.90, do: 0.85 },
+  turn:     { kote: 0.85, men: 0.90, do: 0.85, tsuki: 0.85 },
 };
 
 /* 타격 부위가 있는 곳 — 몸 중심에서 상대 쪽으로 x, 높이 y (m). 자세에 따라 STANCES의 target이 대신함 */
-const TARGET_AT = { men: { x: 0.05, y: 1.72 }, kote: { x: 0.47, y: 1.10 }, do: { x: 0.08, y: 1.13 } };
+const TARGET_AT = { men: { x: 0.05, y: 1.72 }, kote: { x: 0.47, y: 1.10 }, do: { x: 0.08, y: 1.13 }, tsuki: { x: 0.10, y: 1.47 } };
 
 /*
  * 자세(카마에) — 플레이어는 제목 화면에서 고르고, NPC는 대회마다 정해짐
@@ -163,21 +207,29 @@ const TARGET_AT = { men: { x: 0.05, y: 1.72 }, kote: { x: 0.47, y: 1.10 }, do: {
  *            block이면 막아 낸 것으로 침: 막은 쪽이 바로 받아치기·받아허리를 할 수 있음
  *  target  : 타격 부위가 옮겨 간 곳 (상단은 왼손을 머리 위로 들고 있어 손목이 높고 몸 가까이에 있음)
  *  guardBoth: 막기(Space)로 머리와 손목을 한꺼번에 막음 (칼이 두 자루라 옮겨 갈 필요가 없음)
+ *  tsuki   : 찌름을 씀 (중단만 — 상단·이도류는 실제로도 거의 찌르지 않음)
+ *  kotemenMorote: 손목머리의 허수 손목을 두 손으로 침 — 상단은 보통 손목·머리를 한 손으로 치지만,
+ *            손목머리는 두 손으로 손목을 치고 칼을 들며 오른손을 놓아 한 손으로 머리 (걸리는 시간·거리는 그대로)
+ *  kotemenReach: 손목머리의 허수 손목을 손목에 닿는 자세까지 보여 주고 머리로 이어 감 — 칼을 머리 위에서 내리는
+ *            상단·이도류는 그러지 않으면 반쯤 내리다 만 것처럼 보임 (모습만, 시간은 그대로)
  */
 const STANCES = {
   chudan: {
     name: '중단', short: '중단',
     desc: '칼끝으로 중심을 지키는 기본 자세 — 어설픈 머리·손목은 칼끝에 걸림',
-    open: { kote: 1, men: 1, do: 1 },
-    parry: { keys: ['idle'], kote: 0.72, men: 0.72 },
+    open: { kote: 1, men: 1, do: 1, tsuki: 1 },
+    parry: { keys: ['idle'], kote: 0.72, men: 0.72, tsuki: 0.85 },
     attacks: {},
+    tsuki: true,
   },
   jodan: {
     name: '상단', short: '상단',
     desc: '칼을 머리 위로 들고 먼 거리에서 한 손으로 빠르게 침 — 대신 손목·허리가 열림',
-    open: { kote: 1.30, men: 0.90, do: 1.25 },
+    open: { kote: 1.30, men: 0.90, do: 1.25, tsuki: 1.60 },   // 손을 머리 위로 들어 목·가슴이 활짝 열림
     parry: null,
     target: { kote: { x: 0.20, y: 1.92 } },
+    kotemenMorote: true,
+    kotemenReach: true,
     attacks: {
       men:  { startup: 0.07, impact: 0.19, total: 0.68, lungeStart: 0.04, lunge: 0.85, ideal: 1.70, power: 0.95 },   // 한 손 머리
       kote: { startup: 0.06, impact: 0.16, total: 0.60, lungeStart: 0.04, lunge: 0.50, ideal: 2.00, power: 0.92 },   // 한 손 손목
@@ -187,9 +239,10 @@ const STANCES = {
   nito: {
     name: '이도류', short: '이도',
     desc: '짧은 칼은 막기만 하고 득점은 긴 칼로만 — 머리·손목은 짧은 칼이 걸어 막지만 허리가 활짝 열림',
-    open: { kote: 0.90, men: 0.85, do: 1.40 },
-    parry: { keys: ['idle', 'close', 'fwd', 'back', 'side'], kote: 0.92, men: 0.85, block: true },
+    open: { kote: 0.90, men: 0.85, do: 1.40, tsuki: 1.30 },
+    parry: { keys: ['idle', 'close', 'fwd', 'back', 'side'], kote: 0.92, men: 0.85, tsuki: 0.6, block: true },
     guardBoth: true,
+    kotemenReach: true,
     attacks: {
       men:  { startup: 0.08, impact: 0.21, total: 0.70, lungeStart: 0.05, lunge: 0.75, ideal: 1.62, power: 0.90, follow: 0.30 },
       kote: { startup: 0.07, impact: 0.18, total: 0.62, lungeStart: 0.05, lunge: 0.45, ideal: 1.92, power: 0.90 },
@@ -219,12 +272,12 @@ const AI_LEVELS = [
  *  3보다 센 단계는 지금 AI로는 만들기 어려움 — 반응·거리 감각을 더 올린 다섯째 단계를 여러 가지로 넣어 봤지만 3보다 세지지 않았음 (2026-12-10 시험) */
 const ROUND_SKILL = [0, 0.75, 1.5, 2.25, 3];
 
-/* NPC 특기 — kaeshi: 받아허리를 쓰는 정도 */
+/* NPC 특기 — kaeshi: 받아허리를 쓰는 정도, kotemen: 손목머리를 쓰는 정도 (1이 보통) */
 const AI_STYLES = {
   '머리':     { waza: { men: 0.62, kote: 0.28, do: 0.10 }, aggr: 1.10, debana: 1.00, punish: 1.00, dodge: 1.00, kaeshi: 0.7 },
-  '손목':     { waza: { men: 0.30, kote: 0.60, do: 0.10 }, aggr: 1.00, debana: 1.20, punish: 1.00, dodge: 1.00, kaeshi: 0.7 },
+  '손목':     { waza: { men: 0.30, kote: 0.60, do: 0.10 }, aggr: 1.00, debana: 1.20, punish: 1.00, dodge: 1.00, kaeshi: 0.7, kotemen: 1.8 },
   '허리':     { waza: { men: 0.45, kote: 0.30, do: 0.25 }, aggr: 0.90, debana: 1.10, punish: 1.10, dodge: 1.00, kaeshi: 2.2 },
-  '받아치기': { waza: { men: 0.45, kote: 0.35, do: 0.20 }, aggr: 0.70, debana: 1.35, punish: 1.30, dodge: 1.25, kaeshi: 1.5 },
+  '받아치기': { waza: { men: 0.45, kote: 0.35, do: 0.20 }, aggr: 0.70, debana: 1.35, punish: 1.30, dodge: 1.25, kaeshi: 1.5, kotemen: 0.6 },
 };
 
 /* 색 */

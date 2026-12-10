@@ -1,5 +1,6 @@
 'use strict';
-/* 화면 — 제목, 대진표, 선수 소개, 시합, 결과, 우승(상장) */
+/* 화면 — 종목 고르기(개인전·단체전), 준비(이름·도복·자세·단체전 자리), 대진표, 선수 소개, 시합, 결과
+ *  단체전 화면은 team.js, 시상식·기념사진은 ceremony.js */
 
 /* 올린 버전 — index.html이 붙인 ?v=(tools/stamp.js). 휴대폰이 예전 파일을 쓰고 있지 않은지 제목 화면에서 확인 */
 const BUILD = (() => {
@@ -33,6 +34,10 @@ const TIPS = [
   '이도류 상대는 짧은 칼로 머리·손목을 걸어 막습니다. 허리를 노리세요.',
   '상단은 먼 거리에서 한 손으로 빠르게 칩니다. 상대가 들어오는 순간을 노리세요.',
   ['이도류는 짧은 칼이 저절로 막아 줍니다. 막은 직후 L이면 긴 칼로 받아허리.', '이도류는 짧은 칼이 저절로 막아 줍니다. 막은 직후 허리를 누르면 긴 칼로 받아허리.'],
+  ['찌름(I)은 중단 자세만 — 칼이 닿은 공격과 막아 낸 것마다 타격 게이지가 한 칸, 다섯 칸이 차면 한 번 찌를 수 있습니다.', '찌름은 중단 자세만 — 칼이 닿은 공격과 막아 낸 것마다 타격 게이지가 한 칸, 다섯 칸이 차면 찌름 버튼이 빛납니다.'],
+  '찌름은 막기로 막을 수 없습니다. 칼을 들고 버티는 상대나 상단·이도류 상대의 목이 열려 있어요.',
+  ['손목머리(J+K 함께) — 손목을 허수로 쳐 상대 칼을 끌어내리고 바로 머리. 머리만 칠 때보다 반 걸음 먼 거리에서.', '손목머리(손목·머리 함께) — 손목을 허수로 쳐 상대 칼을 끌어내리고 바로 머리. 머리만 칠 때보다 반 걸음 먼 거리에서.'],
+  '손목을 막으려고 칼을 내린 상대는 머리가 열립니다 — 손목머리는 막는 상대에게 특히 잘 들어갑니다.',
 ];
 const tipText = (tip) => (Array.isArray(tip) ? tip[Touch.on ? 1 : 0] : tip);
 
@@ -55,6 +60,10 @@ const Game = {
   stance: STANCES[store.get('stance', 'chudan')] ? store.get('stance', 'chudan') : 'chudan',
   best: store.get('best', -1),        // 가장 많이 이긴 라운드 수 (5 = 우승)
   titles: store.get('titles', 0),
+  mode: store.get('mode', 'solo') === 'team' ? 'team' : 'solo',   // 종목 — 'solo' 개인전 · 'team' 단체전
+  pos: [0, 1, 2].includes(store.get('pos', 0)) ? store.get('pos', 0) : 0,   // 단체전 내 자리 0 선봉 · 1 중견 · 2 주장
+  teamBest: store.get('teamBest', -1),  // 단체전에서 가장 많이 이긴 회전 수 (4 = 우승)
+  teamTitles: store.get('teamTitles', 0),
   mouse: { x: -1, y: -1 },
   go(scene, arg) {
     if (this.scene && this.scene.exit) this.scene.exit();
@@ -77,6 +86,15 @@ const Game = {
   },
   record(roundsWon) {
     if (roundsWon > this.best) { this.best = roundsWon; store.set('best', roundsWon); }
+  },
+  recordTeam(roundsWon) {
+    if (roundsWon > this.teamBest) { this.teamBest = roundsWon; store.set('teamBest', roundsWon); }
+  },
+  /* 종목마다 최고 기록 한 줄 */
+  bestText(mode) {
+    const names = mode === 'team' ? TEAM_ROUND_NAMES : ROUND_NAMES;
+    const best = mode === 'team' ? this.teamBest : this.best, titles = mode === 'team' ? this.teamTitles : this.titles;
+    return best >= names.length ? `우승 ${titles}회` : best >= 1 ? `${names[best]} 진출` : '아직 없음';
   },
 };
 
@@ -218,29 +236,138 @@ function wrapText(ctx, text, x, y, maxW, lineH, size, o = {}) {
 
 const confirmPressed = () => Input.wasPressed('Enter') || Input.wasPressed('Space');
 
-// ── 제목 ──
+/* 게임 이름 — 엔소 안에 '전국 사회인 / 검도 대회', k는 크기 배율 */
+function drawLogo(ctx, cx, cy, k = 1) {
+  enso(ctx, cx, cy + 4 * k, 134 * k, 0.88);
+  brushText(ctx, '전국 사회인', cx, cy - 52 * k, 44 * k, { color: '#3a2a1c' });
+  brushText(ctx, '검도 대회', cx, cy + 26 * k, 96 * k);
+  sealStamp(ctx, cx + 224 * k, cy + 72 * k, 56 * k, '劍道', { rot: -0.08 });
+}
+
+/* 왼쪽 위 소리 켜고 끄기, 오른쪽 위 버전 — 종목·준비 화면이 같이 씀 */
+function drawCornerInfo(ctx, snd, right) {
+  const W = CONFIG.W;
+  if (right) brushText(ctx, right, W - 24, 32, 18, { align: 'right', weight: 'normal', color: '#5a4630' });
+  if (BUILD) brushText(ctx, `버전 ${BUILD}`, W - 24, right ? 60 : 32, Touch.on ? 18 : 13, { align: 'right', weight: 'normal', color: Touch.on ? '#5a4630' : '#7a6448' });
+  if (Touch.on) drawButton(ctx, Object.assign({}, snd, { label: Sound.muted ? '소리 꺼짐' : '소리 켜짐', size: 18 }), false);
+  else brushText(ctx, Sound.muted ? 'M — 소리 꺼짐' : 'M — 소리 켜짐', 24, 32, 16, { align: 'left', weight: 'normal', color: '#5a4630' });
+}
+
+// ── 종목 고르기 — 개인전 / 단체전 (주소에 ?mode=solo 나 ?mode=team 이 있으면 바로 넘어감) ──
+const ModeScene = {
+  enter() {
+    Sound.play('title');
+    this.fL = displayFighter('white', 1, undefined, 'chudan');
+    this.fR = displayFighter('blue', -1, LOOKS.options[1]);
+    this.fL.x = -4.75;
+    this.fR.x = 4.75;
+    this.cam = fixedCamera(0, 118, 690);
+    this.sel = Game.mode === 'team' ? 1 : 0;
+    this.buttons = [
+      { id: 'solo', x: 318, y: 392, w: 300, h: 176, label: '개인전' },
+      { id: 'team', x: 662, y: 392, w: 300, h: 176, label: '단체전' },
+      { id: 'manual', x: 530, y: 630, w: 220, h: 44, label: '조작키 보기' },
+      { id: 'sound', x: 14, y: 12, w: 150, h: 40, label: '' },
+    ];
+    const want = URL_PARAMS.get('mode');
+    if (!ModeScene.paramUsed && (want === 'solo' || want === 'team')) { ModeScene.paramUsed = true; this.choose(want); }
+  },
+  choose(mode) {
+    Game.mode = mode;
+    store.set('mode', mode);
+    Sound.unlock();
+    Sound.fx.ka(undefined, 0.7);
+    Game.go(TitleScene);
+  },
+  update(dt) {
+    this.t += dt;
+    this.fL.update(dt, this.fR, null);
+    this.fR.update(dt, this.fL, null);
+    if (Input.wasPressed('Digit1')) { this.choose('solo'); return; }
+    if (Input.wasPressed('Digit2')) { this.choose('team'); return; }
+    if (Input.wasPressed('ArrowLeft') || Input.wasPressed('KeyA')) this.sel = 0;
+    if (Input.wasPressed('ArrowRight') || Input.wasPressed('KeyD')) this.sel = 1;
+    if (Input.wasPressed('KeyH')) { Manual.open(); return; }
+    if (confirmPressed() && this.t > 0.15) { this.choose(this.sel ? 'team' : 'solo'); return; }
+    if (Game.auto && this.t > 0.6) this.choose(Game.mode);
+  },
+  click(x, y) {
+    for (const b of this.buttons) {
+      if (!hitBtn(b, x, y)) continue;
+      if (b.id === 'sound') Sound.toggleMute();
+      else if (b.id === 'manual') Manual.open();
+      else this.choose(b.id);
+    }
+  },
+  drawCard(ctx, b, mode, hover) {
+    const on = this.sel === (mode === 'team' ? 1 : 0) || hover;
+    ctx.save();
+    ctx.fillStyle = on ? 'rgba(179,38,30,0.1)' : 'rgba(255,255,255,0.32)';
+    roundRect(ctx, b.x, b.y, b.w, b.h, 12);
+    ctx.fill();
+    ctx.strokeStyle = on ? COLORS.red : 'rgba(26,20,16,0.5)';
+    ctx.lineWidth = on ? 3.5 : 1.5;
+    ctx.stroke();
+    ctx.restore();
+    const cx = b.x + b.w / 2, touch = Touch.on;
+    brushText(ctx, b.label, cx, b.y + 46, 46, { color: on ? COLORS.red : COLORS.ink });
+    const lines = mode === 'team'
+      ? ['3인 단체전 — 선봉 · 중견 · 주장', `16팀 · ${TEAM_ROUND_NAMES[0]}부터 결승까지`]
+      : ['1대1 개인전 토너먼트', `32명 · ${ROUND_NAMES[0]}부터 결승까지`];
+    lines.forEach((l, i) => brushText(ctx, l, cx, b.y + 96 + i * 26, touch ? 19 : 17, { weight: 'normal', color: '#3a2a1c' }));
+    brushText(ctx, `최고 기록 — ${Game.bestText(mode)}`, cx, b.y + 152, touch ? 17 : 15, { weight: 'normal', color: '#7a5a3a' });
+    if (!touch) brushText(ctx, mode === 'team' ? '2' : '1', b.x + 22, b.y + 24, 18, { color: '#9a8466', weight: 'normal' });
+  },
+  draw(ctx) {
+    drawPaperBG(ctx);
+    drawLogo(ctx, 640, 190, 1);
+    brushText(ctx, `${TOURNAMENT_NAME} — 출전할 종목을 고르세요`, 640, 352, 21, { weight: 'normal', color: '#4a3826', stroke: 'rgba(239,230,210,0.9)', strokeWidth: 6 });
+    inkSwipe(ctx, 640, 700, 1320, 20, '#2a1d14', 9, 0.3);
+    drawFighter(ctx, this.cam, this.fL);
+    drawFighter(ctx, this.cam, this.fR);
+    for (const b of this.buttons) {
+      const hover = hitBtn(b, Game.mouse.x, Game.mouse.y);
+      if (b.id === 'solo' || b.id === 'team') this.drawCard(ctx, b, b.id, hover);
+      else if (b.id === 'manual') drawButton(ctx, Object.assign({ size: 21 }, b, { label: Touch.on ? b.label : '조작키 보기 (H)' }), hover);
+    }
+    if (!Touch.on) brushText(ctx, '← → 고르기 · Enter 들어가기', 640, 600, 15, { weight: 'normal', color: '#7a6448' });
+    drawCornerInfo(ctx, this.buttons.find((b) => b.id === 'sound'), '');
+  },
+};
+
+// ── 준비 — 이름·도장·도복·자세, 단체전이면 자리(선봉 1번 · 중견 2번 · 주장 3번) ──
+const POS_DESC = ['선봉 — 첫 시합에 나서 팀의 흐름을 엽니다', '중견 — 가운데에서 앞뒤 시합을 잇습니다', '주장 — 마지막 시합, 팀을 책임지는 자리'];
 const TitleScene = {
   enter() {
     Sound.play('title');
+    const team = Game.mode === 'team';
+    // 단체전은 자리 고르는 줄이 하나 더 있어 위로 당겨 그림 (개인전은 예전 화면 그대로)
+    this.L = team
+      ? { logo: 132, k: 0.62, sub: 246, label: 280, box: 292, boxH: 40, color: 342, stance: 388, desc: 444, pos: 462, posDesc: 520, start: 544, manual: 612, h: 38 }
+      : { logo: 190, k: 1, sub: 352, label: 384, box: 398, boxH: 42, color: 452, stance: 502, desc: 562, start: 580, manual: 652, h: 40 };
+    const L = this.L;
     this.fL = displayFighter(Game.color, 1, undefined, Game.stance);
     this.fR = displayFighter(Game.color === 'white' ? 'blue' : 'white', -1, LOOKS.options[1]);
     this.fL.x = -4.75;
     this.fR.x = 4.75;
     this.cam = fixedCamera(0, 118, 690);
     NameBox.value = Game.name;
-    NameBox.show({ x: 380, y: 398, w: 250, h: 42 });
+    NameBox.show({ x: 380, y: L.box, w: 250, h: L.boxH });
     DojoBox.value = Game.dojo;
-    DojoBox.show({ x: 650, y: 398, w: 250, h: 42 });
+    DojoBox.show({ x: 650, y: L.box, w: 250, h: L.boxH });
     if (!Game.name && !Game.auto && !Touch.on) setTimeout(() => { if (Game.scene === TitleScene && NameBox.el) NameBox.el.focus(); }, 60);
     this.buttons = [
-      { id: 'white', x: 470, y: 452, w: 160, h: 40, label: '백 도복' },
-      { id: 'blue', x: 650, y: 452, w: 160, h: 40, label: '청 도복' },
-      { id: 'start', x: 515, y: 580, w: 250, h: 56, label: '시합 시작', primary: true, size: 30 },
-      { id: 'manual', x: 530, y: 652, w: 220, h: 44, label: '조작키 보기' },
+      { id: 'white', x: 470, y: L.color, w: 160, h: L.h, label: '백 도복' },
+      { id: 'blue', x: 650, y: L.color, w: 160, h: L.h, label: '청 도복' },
+      { id: 'start', x: 515, y: L.start, w: 250, h: team ? 54 : 56, label: '시합 시작', primary: true, size: 30 },
+      { id: 'manual', x: 530, y: L.manual, w: 220, h: team ? 42 : 44, label: '조작키 보기' },
       { id: 'sound', x: 14, y: 12, w: 150, h: 40, label: '' },
+      { id: 'back', x: 14, y: Touch.on ? 62 : 52, w: 150, h: 38, label: '← 종목' },
     ];
     // 자세 고르기 — 중단·상단·이도류
-    Object.keys(STANCES).forEach((s, i) => this.buttons.push({ id: 'stance', stance: s, x: 433 + i * 142, y: 502, w: 130, h: 40, label: STANCES[s].name }));
+    Object.keys(STANCES).forEach((s, i) => this.buttons.push({ id: 'stance', stance: s, x: 433 + i * 142, y: L.stance, w: 130, h: L.h, label: STANCES[s].name }));
+    // 단체전 자리 — 1번 선봉 · 2번 중견 · 3번 주장
+    if (team) TEAM_POS.forEach((p, i) => this.buttons.push({ id: 'pos', pos: i, x: 433 + i * 142, y: L.pos, w: 130, h: L.h, label: `${p} ${i + 1}번` }));
   },
   exit() { for (const b of TEXT_BOXES) b.hide(); },
   setColor(c) {
@@ -254,6 +381,10 @@ const TitleScene = {
     store.set('stance', s);
     this.fL = Object.assign(displayFighter(Game.color, 1, undefined, s), { x: this.fL.x });
   },
+  setPos(p) {
+    Game.pos = p;
+    store.set('pos', p);
+  },
   cycleStance(d) {
     const list = Object.keys(STANCES);
     this.setStance(list[(list.indexOf(Game.stance) + d + list.length) % list.length]);
@@ -266,7 +397,9 @@ const TitleScene = {
     store.set('dojo', Game.dojo);
     Sound.unlock();
     if (Touch.on) Touch.fullscreen();
-    Game.tour = new Tournament(Game.name, Game.color, Game.stance, Game.dojo);
+    Game.tour = Game.mode === 'team'
+      ? new TeamTournament(Game.name, Game.color, Game.stance, Game.dojo, Game.pos)
+      : new Tournament(Game.name, Game.color, Game.stance, Game.dojo);
     Game.go(BracketScene);
   },
   update(dt) {
@@ -274,11 +407,13 @@ const TitleScene = {
     this.fL.update(dt, this.fR, null);
     this.fR.update(dt, this.fL, null);
     if (confirmPressed()) { this.start(); return; }
+    if (Input.wasPressed('Escape')) { Game.go(ModeScene); return; }
     if (Input.wasPressed('KeyH')) { Manual.open(); return; }
     if (Input.wasPressed('ArrowLeft') || Input.wasPressed('KeyA')) this.setColor('white');
     if (Input.wasPressed('ArrowRight') || Input.wasPressed('KeyD')) this.setColor('blue');
     if (Input.wasPressed('ArrowUp') || Input.wasPressed('KeyW')) this.cycleStance(-1);
     if (Input.wasPressed('ArrowDown') || Input.wasPressed('KeyS')) this.cycleStance(1);
+    if (Game.mode === 'team') ['Digit1', 'Digit2', 'Digit3'].forEach((k, i) => { if (Input.wasPressed(k)) this.setPos(i); });
     if (Game.auto && this.t > 0.8) this.start();
   },
   click(x, y) {
@@ -287,37 +422,36 @@ const TitleScene = {
       if (b.id === 'start') this.start();
       else if (b.id === 'sound') Sound.toggleMute();
       else if (b.id === 'stance') this.setStance(b.stance);
+      else if (b.id === 'pos') this.setPos(b.pos);
       else if (b.id === 'manual') Manual.open();
+      else if (b.id === 'back') Game.go(ModeScene);
       else this.setColor(b.id);
+      return;
     }
   },
   draw(ctx) {
+    const L = this.L, team = Game.mode === 'team';
     drawPaperBG(ctx);
-    const W = CONFIG.W;
-    enso(ctx, 640, 194, 134, 0.88);
-    brushText(ctx, '검도 대전', 640, 190, 100);
-    sealStamp(ctx, 862, 262, 56, '劍道', { rot: -0.08 });
-    brushText(ctx, `1대1 개인전 토너먼트 · ${ROUND_NAMES[0]}부터 우승까지`, 640, 352, 22, { weight: 'normal', color: '#4a3826', stroke: 'rgba(239,230,210,0.9)', strokeWidth: 6 });
+    drawLogo(ctx, 640, L.logo, L.k);
+    const sub = team ? `3인 단체전 토너먼트 · ${TEAM_ROUND_NAMES[0]}부터 우승까지` : `1대1 개인전 토너먼트 · ${ROUND_NAMES[0]}부터 우승까지`;
+    brushText(ctx, sub, 640, L.sub, 22, { weight: 'normal', color: '#4a3826', stroke: 'rgba(239,230,210,0.9)', strokeWidth: 6 });
     inkSwipe(ctx, 640, 700, 1320, 20, '#2a1d14', 9, 0.3);
     drawFighter(ctx, this.cam, this.fL);
     drawFighter(ctx, this.cam, this.fR);
-    brushText(ctx, '선수 이름', 505, 384, 16, { weight: 'normal', color: '#5a4630' });
-    brushText(ctx, '도장 이름', 775, 384, 16, { weight: 'normal', color: '#5a4630' });
+    brushText(ctx, '선수 이름', 505, L.label, 16, { weight: 'normal', color: '#5a4630' });
+    brushText(ctx, team ? '팀(도장) 이름' : '도장 이름', 775, L.label, 16, { weight: 'normal', color: '#5a4630' });
     const touch = Touch.on;
     for (const b of this.buttons) {
       if (b.id === 'sound') continue;
-      const active = b.id === 'stance' ? b.stance === Game.stance : b.id === Game.color;
-      const label = b.id === 'manual' && !touch ? '조작키 보기 (H)' : b.label;
-      drawButton(ctx, Object.assign({ active, size: 21 }, b, { label }), hitBtn(b, Game.mouse.x, Game.mouse.y));
+      const active = b.id === 'stance' ? b.stance === Game.stance : b.id === 'pos' ? b.pos === Game.pos : b.id === Game.color;
+      let label = b.label;
+      if (!touch && b.id === 'manual') label = '조작키 보기 (H)';
+      if (!touch && b.id === 'back') label = '← 종목 (Esc)';
+      drawButton(ctx, Object.assign({ active, size: b.id === 'back' ? 17 : 21 }, b, { label }), hitBtn(b, Game.mouse.x, Game.mouse.y));
     }
-    brushText(ctx, STANCES[Game.stance].desc, 640, 562, touch ? 18 : 15, { weight: 'normal', color: '#4a3826' });
-    const best = Game.best >= ROUND_NAMES.length ? `우승 ${Game.titles}회` : Game.best >= 1 ? `${ROUND_NAMES[Game.best]} 진출` : '아직 없음';
-    brushText(ctx, `최고 기록 — ${best}`, W - 24, 32, 18, { align: 'right', weight: 'normal', color: '#5a4630' });
-    if (BUILD) brushText(ctx, `버전 ${BUILD}`, W - 24, 60, Touch.on ? 18 : 13, { align: 'right', weight: 'normal', color: Touch.on ? '#5a4630' : '#7a6448' });
-    // 소리 켜고 끄기 — 키보드는 M (글자를 눌러도 됨), 터치는 버튼
-    const snd = this.buttons.find((b) => b.id === 'sound');
-    if (touch) drawButton(ctx, Object.assign({}, snd, { label: Sound.muted ? '소리 꺼짐' : '소리 켜짐', size: 18 }), false);
-    else brushText(ctx, Sound.muted ? 'M — 소리 꺼짐' : 'M — 소리 켜짐', 24, 32, 16, { align: 'left', weight: 'normal', color: '#5a4630' });
+    brushText(ctx, STANCES[Game.stance].desc, 640, L.desc, touch ? 18 : 15, { weight: 'normal', color: '#4a3826' });
+    if (team) brushText(ctx, POS_DESC[Game.pos] + (touch ? '' : '  (1·2·3)'), 640, L.posDesc, touch ? 18 : 15, { weight: 'normal', color: '#4a3826' });
+    drawCornerInfo(ctx, this.buttons.find((b) => b.id === 'sound'), `${team ? '단체전' : '개인전'} 최고 기록 — ${Game.bestText(Game.mode)}`);
   },
 };
 
@@ -330,21 +464,23 @@ const BracketScene = {
   update(dt) {
     this.t += dt;
     if (confirmPressed() || (Game.auto && this.t > 1.2)) this.next();
+    else if (Input.wasPressed('Escape') && !Game.auto) { Game.tour = null; Game.go(TitleScene); }
   },
-  next() { Game.go(VersusScene); },
+  next() { Game.go(Game.tour.team ? TeamBoardScene : VersusScene); },
   click(x, y) { if (hitBtn(this.btn, x, y)) this.next(); },
   slotY(r, k) {
     if (r === 0) return 104 + k * 476 / (Game.tour.size / 2 - 1);   // 한쪽에 16명 — 맨 위 104, 맨 아래 580
     return (this.slotY(r - 1, 2 * k) + this.slotY(r - 1, 2 * k + 1)) / 2;
   },
   draw(ctx) {
-    const T = Game.tour, W = CONFIG.W, N = T.size;
+    const T = Game.tour, W = CONFIG.W, N = T.size, NAMES = T.roundNames || ROUND_NAMES, R = NAMES.length;
     drawPaperBG(ctx);
     brushText(ctx, TOURNAMENT_NAME, 640, 40, 34);
-    brushText(ctx, '개인전 대진표', 640, 74, 20, { weight: 'normal', color: '#5a4630' });
-    const xs = ROUND_NAMES.map((_, r) => 232 + r * 50).concat(570);   // 회전마다 선이 시작하는 x, 끝은 가운데 결승
+    brushText(ctx, T.team ? '단체전 대진표' : '개인전 대진표', 640, 74, 20, { weight: 'normal', color: '#5a4630' });
+    const step = R >= 5 ? 50 : 68;
+    const xs = NAMES.map((_, r) => 232 + r * step).concat(570);   // 회전마다 선이 시작하는 x, 끝은 가운데 결승
     const X = (x, right) => (right ? W - x : x);
-    for (let r = 0; r < ROUND_NAMES.length; r++) {
+    for (let r = 0; r < R; r++) {
       const list = T.rounds[r];                     // 아직 정해지지 않은 회전은 옅은 선으로만
       const res = T.results[r];
       const n = N >> r, half = n / 2;
@@ -361,7 +497,7 @@ const BracketScene = {
         ctx.stroke();
       }
       for (let m = 0; m < n / 2; m++) {
-        if (r === ROUND_NAMES.length - 1) break;   // 결승은 가운데 도장에서 만남
+        if (r === R - 1) break;   // 결승은 가운데 도장에서 만남
         const right = 2 * m >= half;
         const k0 = (2 * m) % half;
         const y0 = this.slotY(r, k0), y1 = this.slotY(r, k0 + 1);
@@ -373,7 +509,7 @@ const BracketScene = {
         ctx.stroke();
         if (res) {
           const sc = res[m].score;
-          brushText(ctx, `${sc[0]}-${sc[1]}`, X(xs[r + 1] + 6, right), (y0 + y1) / 2 - 11, 13, { align: right ? 'right' : 'left', weight: 'normal', color: '#7a5a3a' });
+          brushText(ctx, `${sc[0]}-${sc[1]}${res[m].daihyo ? ' 대표' : ''}`, X(xs[r + 1] + 6, right), (y0 + y1) / 2 - 11, 13, { align: right ? 'right' : 'left', weight: 'normal', color: '#7a5a3a' });
         }
       }
     }
@@ -384,17 +520,17 @@ const BracketScene = {
       const right = k >= N / 2, y = this.slotY(0, k % (N / 2));
       const mine = e === T.player;
       const size = Math.min(20, 140 / Math.max(1, [...e.name].length + 3));
-      const label = mine ? `${e.name} (나)` : e.name;
+      const label = mine ? `${e.name} (${T.team ? '우리' : '나'})` : e.name;
       brushText(ctx, label, X(xs[0] - 8, right), y, size, {
         align: right ? 'left' : 'right', weight: mine ? 'bold' : 'normal',
         color: mine ? COLORS.red : out.has(e) ? 'rgba(60,45,30,0.4)' : COLORS.ink,
       });
     });
     // 결승
-    const my = this.slotY(ROUND_NAMES.length - 1, 0);   // 결승 선 높이
+    const my = this.slotY(R - 1, 0);   // 결승 선 높이
     sealStamp(ctx, 640, my - 5, 74, '優勝', { rot: -0.05 });
     brushText(ctx, '결승', 640, my + 65, 20, { weight: 'normal', color: '#5a4630' });
-    const fin = T.results[ROUND_NAMES.length - 1];
+    const fin = T.results[R - 1];
     if (fin) {
       const champ = fin[0].winner, sc = fin[0].score;
       const [w, l] = champ === fin[0].a ? sc : [sc[1], sc[0]];   // 우승자 점수를 앞에
@@ -403,7 +539,8 @@ const BracketScene = {
     }
     if (!T.lost && !T.champion) {
       const o = T.opponent();
-      brushText(ctx, `다음 시합 — ${ROUND_NAMES[T.round]} : ${o.name}  (${o.aff} · ${o.dan}단 · ${STANCES[o.stance].name} · 특기 ${o.style})`, 640, 616, 20, { weight: 'normal' });
+      const line = T.team ? T.nextLine() : `다음 시합 — ${ROUND_NAMES[T.round]} : ${o.name}  (${o.aff} · ${o.dan}단 · ${STANCES[o.stance].name} · 특기 ${o.style})`;
+      brushText(ctx, line, 640, 616, T.team ? 18 : 20, { weight: 'normal' });
       drawButton(ctx, this.btn, hitBtn(this.btn, Game.mouse.x, Game.mouse.y));
     }
   },
@@ -530,7 +667,7 @@ const ResultScene = {
   next() {
     const T = Game.tour;
     if (!this.r.playerWon) { Game.tour = null; Game.go(TitleScene); }
-    else if (T.champion) Game.go(ChampionScene);
+    else if (T.champion) Game.go(AwardScene);
     else Game.go(BracketScene);
   },
   marks(ctx, pts, x, y, dir) {
@@ -562,74 +699,6 @@ const ResultScene = {
     if (r.encho) brushText(ctx, '연장 승부', 640, 486, 18, { weight: 'normal', color: '#5a4630' });
     const msg = r.playerWon ? (Game.tour.champion ? '결승까지 모두 이겼습니다!' : `다음은 ${ROUND_NAMES[r.roundPlayed + 1]}입니다.`) : '지면 처음부터 — 새 대회에서 다시 도전하세요.';
     brushText(ctx, msg, 640, 548, 22, { weight: 'normal', color: '#4a3826' });
-    drawButton(ctx, this.btn, hitBtn(this.btn, Game.mouse.x, Game.mouse.y));
-  },
-};
-
-// ── 우승 — 상장 ──
-const ChampionScene = {
-  enter() {
-    Sound.play('champion');
-    Sound.jingle('champion');
-    this.petals = Array.from({ length: 46 }, () => this.petal(true));
-    this.btn = { x: 520, y: 650, w: 240, h: 52, label: '처음으로', primary: true, size: 24 };
-  },
-  petal(initial) {
-    return { x: rand(0, CONFIG.W), y: initial ? rand(-CONFIG.H, CONFIG.H) : rand(-60, -10), vy: rand(30, 70), sway: rand(0, 6), r: rand(5, 9), rot: rand(0, 6), spin: rand(-2, 2) };
-  },
-  update(dt) {
-    this.t += dt;
-    for (const p of this.petals) {
-      p.y += p.vy * dt;
-      p.sway += dt;
-      p.x += Math.sin(p.sway * 1.3) * 28 * dt;
-      p.rot += p.spin * dt;
-      if (p.y > CONFIG.H + 20) Object.assign(p, this.petal(false));
-    }
-    if ((confirmPressed() && this.t > 1.0) || (Game.auto && this.t > 3)) this.next();
-  },
-  click(x, y) { if (this.t > 0.6 && hitBtn(this.btn, x, y)) this.next(); },
-  next() { Game.tour = null; Game.go(TitleScene); },
-  draw(ctx) {
-    const W = CONFIG.W, H = CONFIG.H;
-    const g = ctx.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0, '#3a2414');
-    g.addColorStop(1, '#1e120a');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, W, H);
-    const x0 = 290, y0 = 30, w = 700, h = 600;
-    ctx.save();
-    ctx.shadowColor = 'rgba(0,0,0,0.5)';
-    ctx.shadowBlur = 24;
-    ctx.fillStyle = COLORS.paper;
-    ctx.fillRect(x0, y0, w, h);
-    ctx.restore();
-    paperFill(ctx, x0, y0, w, h);
-    ctx.strokeStyle = '#a8842c';
-    ctx.lineWidth = 6;
-    ctx.strokeRect(x0 + 18, y0 + 18, w - 36, h - 36);
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(x0 + 30, y0 + 30, w - 60, h - 60);
-    brushText(ctx, '상    장', 640, y0 + 92, 62);
-    brushText(ctx, '개인전 우승', 640, y0 + 160, 28, { weight: 'normal' });
-    const dy = Game.dojo ? 18 : 0;
-    if (Game.dojo) brushText(ctx, `소속  ${Game.dojo}`, 640, y0 + 204, 24, { weight: 'normal' });
-    brushText(ctx, `성명  ${Game.name}`, 640, y0 + 218 + dy * 1.5, 34);
-    const games = ['한', '두', '세', '네', '다섯', '여섯', '일곱'][ROUND_NAMES.length - 1];
-    wrapText(ctx, `위 사람은 ${TOURNAMENT_NAME} 개인전에서 ${ROUND_NAMES[0]}부터 결승까지 ${games} 경기를 모두 이겨 우승하였으므로 이 상장을 수여합니다.`, 640, y0 + 300 + dy, 520, 40, 23);
-    brushText(ctx, koreanDate(), 640, y0 + 440, 22, { weight: 'normal' });
-    brushText(ctx, '전국 사회인 검도 대회장', 640, y0 + 500, 26);
-    sealStamp(ctx, 820, y0 + 500, 62, '大會之印', { rot: 0.05, alpha: 0.85 });
-    for (const p of this.petals) {
-      ctx.save();
-      ctx.translate(p.x, p.y);
-      ctx.rotate(p.rot);
-      ctx.fillStyle = 'rgba(246,196,206,0.9)';
-      ctx.beginPath();
-      ctx.ellipse(0, 0, p.r, p.r * 0.55, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
     drawButton(ctx, this.btn, hitBtn(this.btn, Game.mouse.x, Game.mouse.y));
   },
 };

@@ -8,6 +8,7 @@ const Sound = (() => {
   let ac = null;
   let master, sfxBus, musicBus, verbIn, noiseBuf, clapBuf;
   let muted = store.get('muted', false);
+  let hush = false;   // 잠깐 모든 효과음·짧은 가락을 끔 (단체전에서 남의 시합을 빨리 넘길 때)
   const MUSIC_LEVEL = 0.55;
   const kotoCache = new Map();
   const song = { name: null, wanted: null, beat: 0, loop: 0, next: 0, timer: 0 };
@@ -177,6 +178,12 @@ const Sound = (() => {
         route(chain(osc('sine', f * r, null, t, d), env(t, 0.004, vol * a, d)), 0.5, bus);
         if (i < 3) route(chain(osc('sine', f * r * 1.003, null, t, d), env(t, 0.004, vol * a * 0.4, d)), 0.5, bus);
       });
+    },
+    shutter(t = now()) { // 사진기 '찰칵' — 셔터 막이 열리고 닫히는 두 번의 짧은 소리
+      for (const [d, v, f] of [[0, 0.55, 3400], [0.085, 0.4, 2300]]) {
+        route(chain(noise(t + d, 0.05), filt('highpass', f, 0.8), env(t + d, 0.002, v, 0.035)), 0.02);
+      }
+      route(chain(osc('square', 1700, null, t, 0.014), env(t, 0.001, 0.07, 0.012)), 0);
     },
     applause(t = now(), vol = 0.45, dur = 2.4) { // 관중 박수
       if (!clapBuf) clapBuf = makeClaps(3.0);
@@ -362,7 +369,7 @@ const Sound = (() => {
   }
 
   function jingle(name) {
-    if (!ac || muted) return;
+    if (!ac || muted || hush) return;
     const t = ac.currentTime + 0.05;
     if (name === 'win') {
       fx.taiko(t, 0.9, 1, musicBus);
@@ -401,7 +408,7 @@ const Sound = (() => {
   const safeFx = {};
   for (const k of Object.keys(fx)) {
     safeFx[k] = (...args) => {
-      if (!ac || muted || ac.state !== 'running') return;
+      if (!ac || muted || hush || ac.state !== 'running') return;
       try { fx[k](...args); } catch (e) { /* 소리 하나 실패해도 게임은 계속 */ }
     };
   }
@@ -414,6 +421,8 @@ const Sound = (() => {
     toggleMute,
     fx: safeFx,
     get muted() { return muted; },
+    get hush() { return hush; },
+    set hush(v) { hush = !!v; },
     get ready() { return !!ac && ac.state === 'running'; },
   };
 })();
