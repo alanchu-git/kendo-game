@@ -50,6 +50,16 @@ const POSES = {
   doUp:    mkPose({ hipY: 0.94, lean: -0.02, front: 0.26, back: -0.15, heel: 0.6, lhx: 0.12, lhy: 1.66, sword: 2.05, yaw: 0.75 }),
   doMid:   mkPose({ hipY: 0.91, lean: 0.07, head: 0.02, front: 0.36, back: -0.14, heel: 0.8, lhx: 0.26, lhy: 1.42, sword: 0.80, yaw: -0.25 }),
   doHit:   mkPose({ hipY: 0.88, lean: 0.16, head: 0.05, front: 0.46, back: -0.14, heel: 0.9, lhx: 0.55, lhy: 1.30, sword: -0.22, yaw: -0.18 }),
+  // 친 뒤 빠져나가기 — 머리: 팔을 뻗은 채 칼끝을 조금 세우고 상대 옆을 지나감 / 허리: 벤 칼을 내 왼쪽 아래로 끝까지 그어 뺌
+  menNuke: mkPose({ hipY: 0.92, lean: 0.10, head: 0.03, front: 0.30, back: -0.16, heel: 0.8, lhx: 0.40, lhy: 1.34, sword: 0.72 }),
+  doNuke:  mkPose({ hipY: 0.90, lean: 0.10, head: 0.02, front: 0.30, back: -0.16, heel: 0.8, lhx: 0.34, lhy: 1.16, sword: -0.10, yaw: -0.95 }),
+  // 빼면서 친 뒤 크게 물러나며 칼을 세워 상대를 겨눔
+  hikiZan: mkPose({ hipY: 0.93, lean: -0.04, head: -0.02, front: 0.18, back: -0.20, heel: 0.6, lhx: 0.30, lhy: 1.30, sword: 0.80 }),
+  // 코등이 싸움 — 손을 배꼽 앞으로 낮추고 칼을 거의 세워 오른쪽으로 조금 눕힘. 두 사람 코등이가 가운데에서 맞닿음
+  //  밀기: 몸을 숙여 손을 앞위로 밀어붙임(허리가 열림) / 밀려서 무너짐: 상체가 젖혀지고 손이 들림(머리·손목이 열림)
+  tsuba:       mkPose({ hipY: 0.90, lean: 0.08, head: 0.02, front: 0.18, back: -0.20, heel: 0.6, lhx: 0.32, lhy: 0.98, sword: 1.20, yaw: 0.25 }),
+  tsubaPush:   mkPose({ hipY: 0.89, lean: 0.17, head: 0.04, front: 0.27, back: -0.17, heel: 0.8, lhx: 0.38, lhy: 1.10, sword: 1.28, yaw: 0.22 }),
+  tsubaBroken: mkPose({ hipY: 0.92, lean: -0.07, head: -0.08, front: 0.15, back: -0.24, heel: 0.5, lhx: 0.26, lhy: 1.14, sword: 1.38, yaw: 0.30 }),
   // 받아허리 — 칼을 비스듬히 들어 상대 칼을 받음
   kaeshiRecv: mkPose({ hipY: 0.92, lean: -0.03, head: -0.05, front: 0.24, back: -0.16, heel: 0.6, lhx: 0.20, lhy: 1.56, sword: 0.62, yaw: 0.3 }),
   // ── 예법 (위 설명) ──
@@ -105,6 +115,13 @@ const NITO_EXTRA = {
   doUp:   { free: 1, rhx: 0.30, rhy: 1.18, s2: 0.40 },
   doMid:  { free: 1, rhx: 0.28, rhy: 1.22, s2: 0.55 },
   doHit:  { free: 1, rhx: 0.30, rhy: 1.24, s2: 0.45 },
+  menNuke: { free: 1, rhx: 0.30, rhy: 1.12, s2: 0.45 },
+  doNuke:  { free: 1, rhx: 0.28, rhy: 1.18, s2: 0.50 },
+  hikiZan: { free: 1, rhx: 0.30, rhy: 1.10, s2: 0.40 },
+  // 이도류 코등이 싸움 — 짧은 칼을 아래, 긴 칼을 위로 두 칼을 엇갈려 상대 칼을 그 사이에 받음 (전일본검도연맹 이도 지도 요령)
+  tsuba:       { lhx: 0.30, lhy: 1.06, sword: 1.15, free: 1, rhx: 0.30, rhy: 0.95, s2: 0.85 },
+  tsubaPush:   { lhx: 0.36, lhy: 1.16, sword: 1.22, free: 1, rhx: 0.36, rhy: 1.04, s2: 0.90 },
+  tsubaBroken: { lhx: 0.24, lhy: 1.20, sword: 1.32, free: 1, rhx: 0.24, rhy: 1.08, s2: 1.00 },
 };
 /*
  * 이도류 예법 — 두 칼을 함께 왼손에 들고(제도) 함께 왼허리에 참(대도).
@@ -200,9 +217,18 @@ class Fighter {
     this.guard = null;                 // 막기 { t, dur, held, type: 'men'|'kote', typeT }
     this.blockJolt = 0;                // 막아 낸 순간 칼이 흔들리는 정도 (1 → 0)
     this.counterT = 0;                 // 막아 낸 직후 남은 받아치기 시간
+    this.turn = null;                  // 돌아서는 중 { t, dur, flipped } — 상대가 등 뒤로 감
+    this.tsuba = false;                // 코등이 싸움 중 (시합이 정함)
+    this.tsubaGap = CONFIG.TSUBA.dist; // 그때 두 사람 몸 중심 거리 — 손이 가운데에서 만나게 맞춤
+    this.tsubaMem = 0;                 // 코등이 싸움이 풀린 직후 — 칼이 아직 겨눔 자리에 없음
+    this.pushT = 0;                    // 밀기 남은 시간 (미는 동안 + 손이 올라가 있는 동안)
+    this.pushN = 0;                    // 밀기 번호 — NPC가 새 밀기를 알아봄
+    this.pushCool = 0;
+    this.brokenT = 0;                  // 밀려서 자세가 무너진 남은 시간
+    this.fwdHeld = false;
   }
 
-  get actionable() { return this.state === 'idle' || this.state === 'move'; }
+  get actionable() { return (this.state === 'idle' || this.state === 'move') && !this.turn; }
 
   /* 이 선수의 자세에 맞는 포즈 */
   P(name) { return this.poses[name] || POSES[name]; }
@@ -231,7 +257,53 @@ class Fighter {
     this.counterT = 0;
     this.trail.length = 0;
     this.stunT = 0;
+    this.turn = null;
+    this.tsuba = false;
+    this.tsubaMem = this.pushT = this.pushCool = this.brokenT = 0;
     if (this.state !== 'scripted') this.state = 'idle';
+  }
+
+  /* 돌아섬 — 반쯤 돌았을 때 보는 방향이 바뀜. 그리는 동안 몸이 옆으로 좁아졌다 넓어져 몸을 돌리는 것처럼 보임 */
+  startTurn() {
+    this.turn = { t: 0, dur: CONFIG.TURN_TIME, flipped: false };
+    this.guard = null;
+  }
+  updateTurn(dt) {
+    const tr = this.turn;
+    if (!tr) return;
+    tr.t += dt;
+    if (!tr.flipped && tr.t >= tr.dur / 2) { tr.flipped = true; this.facing = -this.facing; }
+    if (tr.t >= tr.dur) this.turn = null;
+  }
+  get turnScale() {
+    if (!this.turn) return 1;
+    return Math.max(0.55, Math.abs(Math.cos(Math.PI * clamp(this.turn.t / this.turn.dur, 0, 1))));
+  }
+
+  /* 코등이 싸움에서 밀기 — 상대를 조금 밀어내고(push초), 다 밀면 상대 자세가 무너짐. 미는 동안과 그 뒤 recover초는 손이 올라가 허리가 열림 */
+  startPush() {
+    const T = CONFIG.TSUBA;
+    this.pushT = T.push + T.recover;
+    this.pushCool = T.cool;
+    this.pushN++;
+  }
+  updatePush(dt, opp) {
+    const T = CONFIG.TSUBA;
+    this.pushCool = Math.max(0, this.pushCool - dt);
+    this.brokenT = Math.max(0, this.brokenT - dt);
+    this.tsubaMem = this.tsuba ? 0.35 : Math.max(0, this.tsubaMem - dt);
+    if (this.pushT <= 0) return;
+    const was = this.pushT;
+    this.pushT = Math.max(0, this.pushT - dt);
+    if (was <= T.recover) return;
+    if (!this.tsuba || !opp.tsuba) { this.pushT = Math.min(this.pushT, T.recover); return; }   // 상대가 빠짐 — 밀기 끝
+    // 미는 중 — 상대와 함께 조금 앞으로 (상대 뒤 경계선까지 자리가 있을 때만)
+    if (CONFIG.COURT_HALF - 0.6 - opp.x * this.facing > 0) {
+      const v = (T.shove / T.push) * dt * this.facing;
+      opp.x += v;
+      this.x += v;
+    }
+    if (this.pushT <= T.recover) opp.brokenT = T.broken;   // 다 밀었음 — 상대 자세가 무너짐
   }
 
   setScripted(on, pose) {
@@ -301,7 +373,11 @@ class Fighter {
     }
     if (this.state === 'stun') return 'stun';
     if (this.state === 'scripted') return 'idle';
+    if (this.turn) return 'turn';
     if (this.guard && this.guard.t >= CONFIG.GUARD.ready) return 'guard';
+    if (this.pushT > 0) return 'push';
+    if (this.brokenT > 0) return 'broken';
+    if (this.tsuba || this.tsubaMem > 0) return 'tsuba';   // 칼이 코등이 싸움 자리에 있음 — 겨눈 칼끝으로 막지 못함
     const sp = Math.hypot(this.vx, this.vz);
     if (sp < 0.4) return this.closeT > 0.2 ? 'close' : 'idle';
     if (Math.abs(this.vz) > Math.abs(this.vx) * 1.2) return 'side';
@@ -319,7 +395,13 @@ class Fighter {
     this.ribbon += dt * (1.5 + Math.abs(this.vx) * 2);
     this.blockJolt = Math.max(0, this.blockJolt - dt * 5);
     this.counterT = Math.max(0, this.counterT - dt);
+    this.updateTurn(dt);
     const inp = this.input;
+    // 코등이 싸움에서 앞으로 누르면 밀기 (누르는 순간마다 한 번)
+    const fwd = this.facing > 0 ? inp.right && !inp.left : inp.left && !inp.right;
+    if (fwd && !this.fwdHeld && this.tsuba && this.actionable && this.pushCool <= 0 && this.pushT <= 0) this.startPush();
+    this.fwdHeld = fwd;
+    this.updatePush(dt, opp);
     this.updateGuard(dt, inp, opp);
     switch (this.state) {
       case 'attack':
@@ -344,7 +426,7 @@ class Fighter {
         if (this.actionable) this.startAttack(type, opp, inp);
         else this.buffer = { type, t: 0.15 };
       } else if (this.buffer) {
-        this.buffer.t -= dt;
+        if (!this.turn) this.buffer.t -= dt;   // 돌아서는 동안 누른 공격은 다 돈 뒤에 나감
         if (this.buffer.t <= 0) this.buffer = null;
         else if (this.actionable) {
           const b = this.buffer.type;
@@ -376,8 +458,10 @@ class Fighter {
     const ax = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
     const az = (inp.down ? 1 : 0) - (inp.up ? 1 : 0);
     const both = (ax !== 0 && az !== 0 ? 0.85 : 1) * (this.guard ? CONFIG.GUARD.moveMul : 1);
-    const tvx = ax * (ax * this.facing > 0 ? M.fwd : M.back) * this.speedMul * both;
-    const tvz = az * M.side * this.speedMul * both;
+    // 코등이 싸움 — 앞으로는 걷지 않고 밀기만, 옆걸음은 천천히, 뒤로는 물러나 헤어짐
+    const fwdMul = this.tsuba ? 0 : 1, sideMul = this.tsuba ? 0.5 : 1;
+    const tvx = ax * (ax * this.facing > 0 ? M.fwd * fwdMul : M.back) * this.speedMul * both;
+    const tvz = az * M.side * sideMul * this.speedMul * both;
     this.vx = approach(this.vx, tvx, (Math.abs(tvx) > Math.abs(this.vx) ? M.accel : M.decel) * dt);
     this.vz = approach(this.vz, tvz, (Math.abs(tvz) > Math.abs(this.vz) ? M.accel : M.decel) * dt);
     this.state = Math.abs(this.vx) + Math.abs(this.vz) > 0.05 ? 'move' : 'idle';
@@ -433,6 +517,7 @@ class Fighter {
 
   updateAttack(dt, opp, match) {
     const a = this.attack, A = a.spec, f = this.facing;
+    const px = this.x, pz = this.z;
     a.t += dt;
     if (a.kaeshi && a.t < a.su) {
       if (a.t >= KAESHI.recvMax || !opp.attack || opp.attack.resolved) this.beginKaeshiCut();
@@ -449,6 +534,9 @@ class Fighter {
       const base = a.back ? A.hiki : A.lunge;
       a.adj = A.adj + (a.counter ? CONFIG.GUARD.counterAdj : 0);
       a.L = clamp(need, base - a.adj, base + a.adj);
+      // 빼면서 치기는 뒤쪽 경계선을 넘지 않을 만큼만 물러남
+      a.Lmin = a.back ? -Math.max(0, CONFIG.COURT_HALF - 0.45 + this.x * f) : -Infinity;
+      a.L = Math.max(a.L, a.Lmin);
       a.x0 = this.x; a.z0 = this.z; a.ox0 = opp.x;
       // 옆걸음(W·S)을 함께 누르면 치면서 옆으로 맞춤. 받아허리는 상대 쪽으로 저절로 맞춤
       a.lz = a.kaeshi ? clamp(opp.z - this.z, -0.3, 0.3) : a.side * (a.type === 'do' ? 0.32 : 0.24);
@@ -457,7 +545,7 @@ class Fighter {
       const p = clamp((a.t - a.ls) / Math.max(0.03, a.im - a.ls), 0, 1);
       const base = a.back ? A.hiki : A.lunge;
       const track = (opp.x - a.ox0) * f * 0.35;   // 상대가 움직이면 조금만 따라감
-      const L = clamp(a.L + track, base - a.adj - 0.1, base + a.adj + 0.1);
+      const L = Math.max(a.Lmin, clamp(a.L + track, base - a.adj - 0.1, base + a.adj + 0.1));
       const e = easeOut(p);
       this.x = a.x0 + f * L * e;
       this.z = a.z0 + a.lz * e;
@@ -466,49 +554,107 @@ class Fighter {
       a.resolved = true;
       a.xi = this.x; a.zi = this.z;
       match.onImpact(this, opp);
+      this.planFollow(opp);
     }
-    // 잔심 — 친 뒤 앞으로(빼면서 치기는 뒤로) 빠져나감. 허리는 상대 옆으로 빠져나감
+    // 잔심 — planFollow에서 정한 대로 빠져나가거나, 물러나거나, 몸으로 부딪힘
     if (a.resolved) {
-      const span = Math.max(0.05, (a.tot - a.im) * 0.75);
-      const q = easeOut(clamp((a.t - a.im) / span, 0, 1));
-      let follow = a.back ? -0.5 : A.follow;
-      if (a.deflected || (a.result && a.result.contact === 'jam')) follow *= 0.25;
-      const passZ = a.type === 'do' && !a.back ? (a.side || -f) * 0.45 : 0;
-      this.x = a.xi + f * follow * q;
-      this.z = a.zi + passZ * q;
+      const q = clamp((a.t - a.im) / a.fdur, 0, 1);
+      const e = a.pass ? 1 - Math.pow(1 - q, 1.7) : easeOut(q);
+      this.x = a.xi + f * a.fx * e;
+      this.z = a.zi + a.fz * (a.pass ? easeOut(clamp(q / 0.28, 0, 1)) : e);   // 옆으로는 먼저 비켜 상대 몸을 피함
     }
+    this.vx = (this.x - px) / dt;
+    this.vz = (this.z - pz) / dt;
     if (a.t >= a.tot + a.extra) {
       this.state = 'idle';
       this.attack = null;
+      this.vx = this.vz = 0;
     }
   }
 
+  /*
+   * 친 뒤 어떻게 빠지나 (잔심)
+   *  빼면서 치기: 몇 걸음 크게 물러나며 칼을 세워 상대를 겨눔
+   *  머리·허리가 맞음(스침 포함): 상대 옆을 지나 쭉 빠져나감 — 허리는 벤 쪽인 내 왼쪽, 머리는 내 오른쪽 옆. W·S를 누르고 쳤으면 그쪽
+   *  막기·짧은 칼·받아허리에 막힘: 그 자리에서 멈춤 (막은 쪽이 받아칠 틈)
+   *  손목, 겨눈 칼끝에 걸림, 너무 붙어서 침: 그대로 들어가 몸으로 부딪힘(몸받음) → 코등이 싸움
+   *  경계선이 가까우면 선을 넘지 않을 만큼만 감 (상대 뒤에 자리가 없으면 빠져나가지 않음)
+   */
+  planFollow(opp) {
+    const a = this.attack, A = a.spec, f = this.facing, N = CONFIG.NUKE;
+    const J = a.result || {}, c = J.contact;
+    const lim = CONFIG.COURT_HALF - 0.45;            // 발이 선 밖으로 나가지 않는 몸 중심 위치
+    const ahead = (opp.x - a.xi) * f;                // 상대까지 남은 거리
+    const room = Math.max(0, lim - a.xi * f), roomBack = Math.max(0, lim + a.xi * f);
+    a.fx = Math.min(A.follow, room);
+    a.fz = 0;
+    a.fdur = Math.max(0.05, (a.tot - a.im) * 0.75);
+    a.pass = false;
+    a.nuke = null;
+    if (a.back) {
+      a.fx = -Math.min(N.hiki, roomBack);
+      a.fdur = N.hikiTime;
+      a.nuke = 'hikiZan';
+    } else if ((c === 'hit' || c === 'graze') && a.type !== 'kote' && room >= ahead + N.room) {
+      const side = a.side || (a.type === 'do' ? -f : f);
+      const zl = CONFIG.COURT_HALF - 0.3;
+      a.pass = true;
+      a.passSide = side;
+      a.fx = Math.min(ahead + N.beyond, room);
+      a.fz = clamp(opp.z + side * N.dz, -zl, zl) - a.zi;
+      a.fdur = N.time * (0.55 + 0.45 * a.fx / (ahead + N.beyond));
+      a.nuke = a.type === 'do' ? 'doNuke' : 'menNuke';
+    } else if (c === 'deflect' && J.blocked) {
+      a.fx *= 0.25;
+    } else if (c !== 'whiff') {
+      // 손목, 겨눈 칼끝에 걸림, 너무 붙어서 침, 상대 뒤에 자리가 없음 — 그대로 들어가 몸으로 부딪힘
+      a.fx = Math.min(clamp(ahead - CONFIG.TSUBA.dist, 0, N.crash), room);
+    }
+    a.extra = Math.max(a.extra, a.im + a.fdur + 0.12 - a.tot);   // 다 빠져나갈 때까지 공격이 이어짐
+  }
+
   updatePose(dt, opp) {
-    if (this.state === 'attack') { this.pose = this.attackPose(opp); return; }
+    if (this.state === 'attack') {
+      this.pose = this.attackPose(opp);
+      const sp = Math.hypot(this.vx, this.vz);
+      if (this.attack.resolved && sp > 0.3) this.gait(this.pose, dt, sp);   // 빠져나가거나 물러나는 발놀림
+      return;
+    }
     let target, k = 0.3;
     if (this.state === 'stun') { target = this.stunPose; k = 0.4; }
     else if (this.motion) { target = this.motionPose(dt); k = 1; }
     else if (this.scriptPose) { target = this.P(this.scriptPose); k = 0.1; }
     else if (this.guard) { target = this.P(GUARD_POSE[this.guard.type] || 'guardMen'); k = 0.5; }
+    else if (this.tsuba) { target = this.P(this.pushT > 0 ? 'tsubaPush' : this.brokenT > 0 ? 'tsubaBroken' : 'tsuba'); k = 0.25; }
     else target = this.poses.idle;
     const P = Object.assign({}, target);
+    if (this.tsuba && this.state !== 'stun') P.lhx += (this.tsubaGap - CONFIG.TSUBA.dist) / 2;   // 두 사람 코등이가 가운데에서 만나게
     const sp = Math.hypot(this.vx, this.vz);
-    if (sp > 0.06 && this.state !== 'stun') {
-      this.walkPhase += dt * (5 + sp * 3.5);
-      const amt = clamp(sp / 1.6, 0.3, 1);
-      const s1 = Math.sin(this.walkPhase), s2 = Math.sin(this.walkPhase - 1.3);
-      const lateral = Math.abs(this.vz) > Math.abs(this.vx);
-      P.front += (lateral ? 0.015 : 0.055) * s1 * amt;
-      P.back += (lateral ? 0.015 : 0.055) * s2 * amt;
-      P.hipY -= 0.012 * Math.abs(s1) * amt;
-      P.heel = clamp(P.heel + 0.25 * s2 * amt, 0, 1);
-    }
+    if (sp > 0.06 && this.state !== 'stun') this.gait(P, dt, sp);
     if (target === this.poses.idle) {   // 칼끝이 살아 있게 — 미세한 움직임
       P.sword += 0.022 * Math.sin(this.breath * 2.2);
       P.lhy += 0.005 * Math.sin(this.breath * 2.2 + 0.6);
     }
+    if (this.turn) {   // 돌아서는 동안 칼끝을 조금 세움
+      const q = Math.sin(Math.PI * clamp(this.turn.t / this.turn.dur, 0, 1));
+      P.sword += 0.4 * q;
+      P.lhy += 0.05 * q;
+      P.hipY -= 0.015 * q;
+    }
     this.jolt(P);
     lerpPose(this.pose, P, 1 - Math.pow(1 - k, dt * 60), this.pose);
+  }
+
+  /* 발놀림 — 걷거나 빠져나가는 속도(sp)만큼 발을 번갈아 내딛음 (보내걸음이라 발이 엇갈리지 않음) */
+  gait(P, dt, sp) {
+    this.walkPhase += dt * (5 + sp * 3.5);
+    const amt = clamp(sp / 1.6, 0.3, 1);
+    const s1 = Math.sin(this.walkPhase), s2 = Math.sin(this.walkPhase - 1.3);
+    const lateral = Math.abs(this.vz) > Math.abs(this.vx);
+    P.front += (lateral ? 0.015 : 0.055) * s1 * amt;
+    P.back += (lateral ? 0.015 : 0.055) * s2 * amt;
+    P.hipY -= 0.012 * Math.abs(s1) * amt;
+    P.heel = clamp(P.heel + 0.25 * s2 * amt, 0, 1);
   }
 
   /* 상대 칼을 막아 낸 순간 칼과 손이 눌렸다 돌아옴 */
@@ -527,7 +673,13 @@ class Fighter {
     if (a.kaeshi && a.t < a.su) P = lerpPose(a.from, this.P('kaeshiRecv'), easeOut(clamp(a.t / 0.08, 0, 1)));
     else if (a.t < a.im) P = this.swingPose(a, hit);
     else if (a.t < a.im + 0.08) P = Object.assign({}, hit);
-    else {
+    else if (a.nuke) {
+      // 빠져나가기·물러나기 — 친 자세에서 잔심 자세로 바꿔 이어 가다가, 끝나기 전에 겨눔으로 돌아옴
+      const end = a.tot + a.extra, t1 = a.im + 0.08, nk = this.P(a.nuke);
+      const ret = Math.min(0.35, (end - t1) * 0.4);
+      if (a.t < end - ret) P = lerpPose(hit, nk, easeOut(clamp((a.t - t1) / 0.18, 0, 1)));
+      else P = lerpPose(nk, this.poses.idle, easeInOut(clamp((a.t - end + ret) / ret, 0, 1)));
+    } else {
       const span = Math.max(0.05, a.tot + a.extra - a.im - 0.08);
       P = lerpPose(hit, this.poses.idle, easeInOut(clamp((a.t - a.im - 0.08) / span, 0, 1)));
     }
@@ -576,7 +728,8 @@ class Fighter {
   /* 허리를 베어 칼이 내 왼쪽(상대 오른쪽 허리)으로 가 있음 — 그리는 순서를 정할 때 씀 */
   get cutsLeft() {
     const a = this.attack;
-    return this.state === 'attack' && !!a && a.type === 'do' && this.pose.yaw < -0.1;
+    if (this.state !== 'attack' || !a || a.type !== 'do' || this.pose.yaw >= -0.1) return false;
+    return !a.pass || a.passSide === -this.facing || a.t <= a.im + 0.1;   // 내 오른쪽 옆으로 빠져나가면 벨 때만
   }
 
   /* 칼끝 궤적 — 허리는 비스듬히 베고 지나간 자리가 잘 보이도록 더 넓고 오래 남김 */

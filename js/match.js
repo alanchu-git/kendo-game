@@ -47,6 +47,9 @@ class Match {
     this.introCard = 0;
     this.helpT = 0;
     this.held = { kote: false, men: false, do: false };
+    this.order = 1;          // 백(왼쪽 선수)이 화면 왼쪽에 있으면 1, 빠져나가서 서로 자리가 바뀌었으면 −1
+    this.tsubaOn = false;    // 코등이 싸움 중
+    this.tsubaHint = false;
     this.startIntro();
   }
 
@@ -77,17 +80,19 @@ class Match {
   motion(name) { for (const f of this.fighters) f.playMotion(name); }                        // 발도·납도처럼 정해진 순서로 이어지는 동작
   motionTime(name) { return Math.max(...this.fighters.map((f) => f.motionTime(name))); }   // 두 선수 모두 마치는 데 걸리는 초 (이도류가 더 김)
   walkTo(xAbs, z, dur) {
-    this.walks = this.fighters.map((f) => ({ f, x0: f.x, z0: f.z, x1: (f === this.left ? -1 : 1) * xAbs, z1: z, t: 0, dur }));
+    // 서로 자리가 바뀌어 있으면(빠져나간 뒤) 옆으로 비켜 돌아서 제자리로 — 지금 앞뒤(z) 순서를 지키며 돎
+    const L = this.left, R = this.right, arc = this.order < 0 ? 0.7 * (R.z >= L.z ? 1 : -1) : 0;
+    this.walks = this.fighters.map((f) => ({ f, x0: f.x, z0: f.z, x1: (f === L ? -1 : 1) * xAbs, z1: z, t: 0, dur, arc: f === L ? -arc : arc }));
   }
   walkApart(mid, half, dur) {
-    this.walks = this.fighters.map((f) => ({ f, x0: f.x, z0: f.z, x1: mid + (f === this.left ? -half : half), z1: f.z, t: 0, dur }));
+    this.walks = this.fighters.map((f) => ({ f, x0: f.x, z0: f.z, x1: mid + (f === this.left ? -half : half) * this.order, z1: f.z, t: 0, dur }));
   }
   updateWalks(dt) {
     if (!this.walks.length) return;
     for (const w of this.walks) {
       w.t += dt;
       const k = easeInOut(clamp(w.t / w.dur, 0, 1));
-      const nx = lerp(w.x0, w.x1, k), nz = lerp(w.z0, w.z1, k);
+      const nx = lerp(w.x0, w.x1, k), nz = lerp(w.z0, w.z1, k) + (w.arc || 0) * Math.sin(Math.PI * k);
       w.f.vx = (nx - w.f.x) / dt;
       w.f.vz = (nz - w.f.z) / dt;
       w.f.x = nx;
@@ -101,6 +106,7 @@ class Match {
     });
   }
   backToLines(dur, then) {
+    if (this.order < 0) dur *= 1.6;   // 자리가 바뀌어 있으면 비켜 돌아가니 더 걸림
     this.posture('chudan');
     this.walkTo(CONFIG.START_X, 0, dur);
     this.after(dur + 0.35, then);
@@ -137,6 +143,7 @@ class Match {
     this.walks.length = 0;
     this.left.place(-CONFIG.START_X, 0, 1);
     this.right.place(CONFIG.START_X, 0, -1);
+    this.order = 1;
     for (const f of this.fighters) f.pose = mkPose(f.P('chudan'));
     this.introCard = 0;
     this.begin(CALLS.start);
@@ -149,6 +156,7 @@ class Match {
       f.setScripted(false);
       f.closeT = 0;
       f.guard = null;
+      f.pushT = f.brokenT = 0;
     }
     for (const ai of this.ai.values()) ai.reset();
     this.refs.lower();
@@ -183,6 +191,7 @@ class Match {
     const err = dist - a.ideal;
     const dz = Math.abs(def.z - att.z);
     const key = def.openKey();
+    const behind = def.facing === att.facing;   // 등 뒤 (빠져나간 뒤 아직 돌아서지 않음) — 타격 부위가 없음
     let open = (OPENNESS[key] || OPENNESS.idle)[type];
     // 막기 자세라도 칼이 아직 그 부위로 옮겨 가지 못했으면 막지 못함
     if (key === 'guard' && type !== 'do' && !def.guardCovers(type)) open = OPENNESS.idle[type] + 0.15;
@@ -200,11 +209,11 @@ class Match {
     const perfect = blocked && key === 'guard' && def.guard.t <= CONFIG.GUARD.perfect && def.guard.canPerfect !== false; // 튕겨내기
     let q = 0;
     if (contact === 'hit' || contact === 'graze' || contact === 'jam') q = ds * al * open * (A.power || 1);   // 한 손 타격은 조금 약함
-    q = clamp(q + (Math.random() - 0.5) * 0.06, 0, 1);   // 심판마다 조금씩 다른 눈
+    q = behind ? 0 : clamp(q + (Math.random() - 0.5) * 0.06, 0, 1);   // 심판마다 조금씩 다른 눈
     const F = CONFIG.FLAG;
     const scored = contact === 'hit' || contact === 'graze';
     const flags = scored ? (q >= F.three ? 3 : q >= F.two ? 2 : q >= F.one ? 1 : 0) : 0;
-    return { type, contact, q, flags, dist, err, dz, ds, al, open, key, back: a.back, kaeshi: a.kaeshi, blocked, parried, perfect };
+    return { type, contact, q, flags, dist, err, dz, ds, al, open, key, back: a.back, kaeshi: a.kaeshi, blocked, parried, perfect, behind };
   }
 
   onImpact(att, def) {
@@ -360,7 +369,7 @@ class Match {
   // ── 헤어져 (코등이 싸움이 길어짐) ──
   checkWakare(dt) {
     const L = this.left, R = this.right;
-    const close = R.x - L.x < 1.05 && Math.abs(R.z - L.z) < CONFIG.BODY_DEPTH;
+    const close = Math.abs(R.x - L.x) < 1.05 && Math.abs(R.z - L.z) < CONFIG.BODY_DEPTH;
     if (!close || L.state === 'attack' || R.state === 'attack') {
       L.closeT = 0;
       R.closeT = 0;
@@ -376,8 +385,9 @@ class Match {
     this.refs.wakare();
     const C = CONFIG.COURT_HALF;
     const mid = clamp((this.left.x + this.right.x) / 2, -C + 1.8, C - 1.8);
-    this.after(0.5, () => this.walkApart(mid, 1.3, 0.8));
-    this.after(1.7, () => this.begin(CALLS.resume));
+    // 그 자리에서 곧바로 서로 물러나 칼끝이 떨어질 만큼 거리를 두고 중단으로 겨눔 → '계속'
+    this.after(0.3, () => this.walkApart(mid, 1.3, 0.9));
+    this.after(1.75, () => this.begin(CALLS.resume));
   }
 
   // ── 시간 ──
@@ -498,6 +508,8 @@ class Match {
       this.left.update(sdt, this.right, this);
       this.right.update(sdt, this.left, this);
       this.resolveBodies();
+      this.updateFacing();
+      this.updateTsuba(sdt);
       if (this.phase === 'fight') this.updateClock(sdt);
       if (this.phase === 'fight') this.checkOut(sdt);
       if (this.phase === 'fight') this.checkWakare(sdt);
@@ -509,14 +521,24 @@ class Match {
     this.updateFx(dt);
   }
 
+  /* 몸끼리 겹치지 않게 — 옆으로 비켜서 있을수록 덜 부딪히고, 충분히 비켜서 있으면 서로 옆을 지나감(빠져나가기) */
   resolveBodies() {
-    const L = this.left, R = this.right;
+    const L = this.left, R = this.right, [p0, p1] = CONFIG.BODY_PASS;
+    // 친 뒤 빠져나가는 중이면 앞을 막지 않음 — 몸이 겹치면 맞은 쪽을 옆으로 밀어 비키게 함
+    const passer = this.fighters.find((f) => f.state === 'attack' && f.attack.pass && f.attack.resolved);
+    if (passer) {
+      const o = this.other(passer), dzp = Math.abs(passer.z - o.z);
+      if (Math.abs(passer.x - o.x) < CONFIG.BODY_MIN_DIST && dzp < p1) o.z -= (Math.sign(passer.z - o.z) || passer.attack.passSide) * (p1 - dzp) * 0.5;
+    }
     const dz = Math.abs(R.z - L.z);
-    const minD = dz < CONFIG.BODY_DEPTH ? CONFIG.BODY_MIN_DIST
-      : lerp(CONFIG.BODY_MIN_DIST, 0.25, clamp((dz - CONFIG.BODY_DEPTH) / 0.3, 0, 1));
-    const gap = R.x - L.x;
+    const minD = passer ? 0 : CONFIG.BODY_MIN_DIST * (1 - clamp((dz - p0) / (p1 - p0), 0, 1));
+    let gap = (R.x - L.x) * this.order;
+    if (gap < 0 && minD <= 0) {   // 지나감 — 서로 자리가 바뀜
+      this.order = -this.order;
+      gap = -gap;
+    }
     if (gap < minD) {
-      const push = (minD - gap) / 2;
+      const push = ((minD - gap) / 2) * this.order;
       L.x -= push;
       R.x += push;
     }
@@ -524,6 +546,40 @@ class Match {
     for (const f of this.fighters) {
       f.x = clamp(f.x, -lim, lim);
       f.z = clamp(f.z, -lim + 0.5, lim - 0.5);
+    }
+  }
+
+  /* 상대가 등 뒤로 가면 돌아섬 — 빠져나간 쪽은 다 빠져나간 뒤, 지나쳐진 쪽은 곧바로. 예법 동작 중이나 맞은 직후에는 기다림 */
+  updateFacing() {
+    for (const f of this.fighters) {
+      if (f.turn || f.motion || f.state === 'attack' || f.state === 'stun') continue;
+      if ((this.other(f).x - f.x) * f.facing < -0.05) f.startTurn();
+    }
+  }
+
+  /*
+   * 코등이 싸움 — 몸이 붙고(같은 줄에서 TSUBA.enter보다 가까움) 둘 다 마주 보고 겨누고 있으면 저절로 코등이를 맞댐.
+   * 둘 다 가만히 있으면 TSUBA.dist까지 다가붙음. 누가 치거나(빼면서 치기) 물러나 멀어지면 풀림
+   */
+  updateTsuba(dt) {
+    const L = this.left, R = this.right, T = CONFIG.TSUBA;
+    const gap = Math.abs(R.x - L.x), dz = Math.abs(R.z - L.z);
+    const faced = (R.x - L.x) * L.facing > 0 && (L.x - R.x) * R.facing > 0;
+    const ready = (f) => (f.state === 'idle' || f.state === 'move') && !f.turn && !f.guard;
+    const on = this.phase === 'fight' && faced && dz < CONFIG.BODY_DEPTH && gap < (this.tsubaOn ? T.exit : T.enter) && ready(L) && ready(R);
+    if (on && !this.tsubaOn && this.player && !this.ai.has(this.player) && !this.tsubaHint) {
+      this.tsubaHint = true;
+      this.note(this.player, Touch.on ? '코등이 싸움 — 막대를 뒤로 당기며 치기' : '코등이 싸움 — 뒤로 누르며 치기 · 앞은 밀기', true);
+    }
+    this.tsubaOn = on;
+    for (const f of this.fighters) {
+      f.tsuba = on;
+      f.tsubaGap = gap;
+    }
+    if (on && gap > T.dist && Math.abs(L.vx) < 0.2 && Math.abs(R.vx) < 0.2) {
+      const m = (Math.min(gap - T.dist, 0.5 * dt) / 2) * this.order;
+      L.x += m;
+      R.x -= m;
     }
   }
 
@@ -536,6 +592,7 @@ class Match {
     this.texts.push({ kind: 'note', f, text, good, x: f.x, y: 2.42, z: f.z, t: 0, dur: 1.4 });
   }
   feedback(f, J) {
+    if (J.behind && J.contact !== 'whiff') { this.note(f, '등 뒤 — 칠 곳이 없다', false); return; }
     let text, good = false;
     switch (J.contact) {
       case 'whiff': text = J.dz > 0.4 ? '옆으로 빗나감' : '거리가 멀다'; break;
@@ -795,6 +852,7 @@ class Match {
     ctx.fillRect(mx - 1, y - 6, 2, 38);
     let label = d < mlo ? '근간 — 빼면서 치기 거리' : d <= mhi ? '일족일도 — 칠 거리' : '원간 — 먼 거리';
     if (off) label = Touch.on ? '옆으로 어긋남 — 위아래로 맞추기' : '옆으로 어긋남 — W·S로 맞추기';
+    if (p.tsuba) label = Touch.on ? '코등이 싸움 — 뒤로 당기며 치기' : '코등이 싸움 — 뒤로 누르며 치기 · 앞은 밀기';
     brushText(ctx, label, clamp(mx, x0 + 90, x1 - 90), y - 28, Touch.on ? 21 : 14, { color: off ? '#f0b85a' : '#f6ecd8', weight: 'normal' });
     brushText(ctx, '거리', x0 - 62, y + 1, 15, { color: '#cdb994', weight: 'normal' });
     ctx.restore();
@@ -812,7 +870,7 @@ class Match {
     brushText(ctx, 'A·D 앞뒤   W·S 옆걸음', 28, 618, 15, { align: 'left', color: '#f2e6cf', weight: 'normal' });
     brushText(ctx, 'J 손목   K 머리   L 허리   Space 막기', 28, 640, 15, { align: 'left', color: '#f2e6cf', weight: 'normal' });
     brushText(ctx, 'Space로 막은 직후 L = 받아허리 · 허리는 못 막음', 28, 662, 12, sub);
-    brushText(ctx, '뒤로 누르며 치기 = 빼면서 치기', 28, 680, 12, sub);
+    brushText(ctx, '뒤로 누르며 치기 = 빼면서 치기 · 붙었을 때 앞 = 밀기', 28, 680, 12, sub);
     brushText(ctx, STANCES[this.player.stance].help, 28, 698, 12, sub);
     ctx.restore();
     brushText(ctx, 'Esc 일시정지 · M 소리', CONFIG.W - 18, 700, 14, { align: 'right', color: '#e9dcc0', weight: 'normal', alpha: 0.75 });

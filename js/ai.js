@@ -1,5 +1,5 @@
 'use strict';
-/* NPC — 반응 시간만큼 늦게 보는 눈, 거리 싸움, 공격 계획, 막기·받아허리·피하기·받아치기, 빼면서 치기, 상대 자세에 맞춘 싸움 */
+/* NPC — 반응 시간만큼 늦게 보는 눈, 거리 싸움, 공격 계획, 막기·받아허리·피하기·받아치기, 빼면서 치기, 코등이 싸움, 상대 자세에 맞춘 싸움 */
 
 /* 기술 이름('men' 등)이나 기술 수치(자세별 수치, 받아허리 KAESHI 등) → 기술 수치 */
 const specOf = (t) => (typeof t === 'string' ? ATTACKS[t] : t);
@@ -107,6 +107,11 @@ class AIController {
     this.closeT = 0;
     this.combo = null;
     this.hold = false;
+    this.tsubaT = 0;       // 코등이 싸움이 이어진 시간
+    this.tsubaThink = 0;
+    this.sepT = 0;         // 스스로 물러나 헤어지는 중
+    this.sawPush = 0;      // 이미 본 상대 밀기 번호
+    this.pushPlan = 0;     // 내가 민 뒤 상대 자세가 무너지기를 기다리는 시간
     this.hist.length = 0;
     this.me.guard = null;
   }
@@ -114,7 +119,7 @@ class AIController {
   snap(o) {
     const a = o.attack;
     return {
-      t: this.clock, x: o.x, z: o.z, vx: o.vx, vz: o.vz, st: o.state, key: o.openKey(),
+      t: this.clock, x: o.x, z: o.z, vx: o.vx, vz: o.vz, st: o.state, key: o.openKey(), face: o.facing, push: o.pushT > 0 ? o.pushN : 0,
       atk: a ? { id: a.id, type: a.type, t: a.t, im: a.im, back: a.back, res: a.resolved, contact: a.result ? a.result.contact : null } : null,
     };
   }
@@ -237,6 +242,8 @@ class AIController {
       return;
     }
     if (!me.actionable) return;
+    // 상대가 등을 보이고 있으면(빠져나간 뒤 아직 돌아서지 않음) 칠 곳이 없음 — 돌아설 때까지 거리만 잡고 기다림
+    if (P.face === f) { go(d > 2.6 ? 1 : 0, 0); return; }
 
     // 2) 상대가 칼을 드는 것을 (반사 지연 뒤에) 봄 — 머리·손목은 막거나 받아허리, 허리는 막을 수 없으니 먼저 치거나 물러남
     if (R.atk && !R.atk.res && R.atk.id !== this.reacted) {
@@ -288,14 +295,57 @@ class AIController {
       }
     }
 
-    // 5) 붙은 거리 — 빼면서 치기, 아니면 떨어지기
+    // 5) 코등이 싸움 — 상대가 밀면 손이 올라가 열린 허리를 빼면서 침. 나도 밀어서 상대 자세가 무너지면 빼면서 머리·손목.
+    //    그냥 빼면서 치기도 하고, 오래 붙어 있으면 스스로 물러나 헤어짐 (빼면서 치기는 NPC 실력의 hiki만큼 자주)
+    if (me.tsuba) {
+      this.tsubaT += dt;
+      if (this.sepT > 0) { this.sepT -= dt; go(-1, 0); return; }
+      const hiki = () => {
+        const o = this.best(d, P.key, true);
+        if (!o || o.score < 0.55) return false;
+        strike(o.type, true, 0, 'tsuba', false);
+        this.pushPlan = 0;
+        return true;
+      };
+      if (P.push && P.push !== this.sawPush) {   // 상대가 미는 것을 (반응 지연 뒤에) 봄
+        this.sawPush = P.push;
+        if (chance(0.2 + L.hiki + L.punish * 0.25) && hiki()) return;
+      }
+      if (this.pushPlan > 0) {                   // 내가 밀었음 — 상대 자세가 무너지는 것을 보면 빼면서 침
+        this.pushPlan -= dt;
+        if (P.key === 'broken' && hiki()) return;
+        return;
+      }
+      this.tsubaThink -= dt;
+      if (this.tsubaThink > 0) return;
+      this.tsubaThink = rand(0.4, 0.8);
+      const r = Math.random(), pushP = 0.08 + L.aggression * 0.06;
+      if (me.pushCool <= 0 && r < pushP) {   // 밀기 (앞으로 한 번 누름)
+        if (f > 0) inp.right = true; else inp.left = true;
+        this.pushPlan = chance(0.3 + L.hiki) ? 1.0 : 0;
+        return;
+      }
+      if (r < pushP + 0.04 + L.hiki * 0.12 && hiki()) return;
+      if (this.tsubaT > 2.5 && chance(0.03 + this.tsubaT * 0.012)) { this.sepT = rand(0.45, 0.7); go(-1, 0); }   // 스스로 헤어짐
+      return;
+    }
+    this.tsubaT = 0;
+    this.sepT = 0;
+    this.pushPlan = 0;
+
+    // 붙은 거리 (코등이 싸움이 아님) — 빼면서 치기. 아니면 물러나지 않고 받아서 코등이 싸움으로 (실력이 좋을수록 자주), 그도 아니면 떨어지기
     if (d < 1.25 && Math.abs(dz) < CONFIG.BODY_DEPTH) {
       this.closeT += dt;
       if (this.closeT > 0.35 && chance(L.hiki * dt * 1.6)) {
         const o = this.best(d, P.key, true, approachV);
         if (o && o.score >= 0.6) { strike(o.type, true, aimSide(), 'hiki'); this.closeT = 0; return; }
       }
-    } else this.closeT = 0;
+      if (this.accept == null) this.accept = chance(0.5 + this.lv * 0.12);
+      if (this.accept && P.st !== 'attack') { go(d > CONFIG.TSUBA.enter - 0.08 ? 1 : 0, 0); return; }
+    } else {
+      this.closeT = 0;
+      this.accept = null;
+    }
 
     // 6) 겨룸 — 거리 유지, 기회를 보고 들어감
     this.thinkT -= dt;
@@ -348,7 +398,7 @@ class AIController {
     const dzLate = P.z - me.z;
     let az = 0;
     if (this.sideT > 0) { this.sideT -= dt; az = this.sideDir; }
-    else if (Math.abs(dzLate) > 0.16) az = Math.sign(dzLate);  // 상대와 같은 줄에 서기 (늦게 따라감)
+    else if (Math.abs(dzLate) > 0.16 && !(P.atk && P.atk.res)) az = Math.sign(dzLate);  // 상대와 같은 줄에 서기 (늦게 따라감). 친 뒤 빠져나가는 상대는 따라가지 않음
     if (Math.abs(me.z) > C - 1.3) az = -Math.sign(me.z);        // 옆 경계선에서 돌아오기
     go(ax, az);
   }

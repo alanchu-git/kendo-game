@@ -497,7 +497,7 @@ const FighterArt = (() => {
 
     ctx.save();
     ctx.translate(g.x, g.y);
-    ctx.scale(s * F, -s);
+    ctx.scale(s * F * (f.turnScale || 1), -s);   // 돌아서는 동안 옆으로 좁아짐
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     // 오른쪽을 보는 선수는 오른쪽 몸(앞발·오른손)이 카메라 쪽, 왼쪽을 보면 반대
