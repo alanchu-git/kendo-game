@@ -48,6 +48,7 @@ class Match {
     this.held = { kote: false, men: false, do: false };
     this.order = 1;          // 백(왼쪽 선수)이 화면 왼쪽에 있으면 1, 빠져나가서 서로 자리가 바뀌었으면 −1
     this.tsubaOn = false;    // 코등이 싸움 중
+    this.bindT = 0;          // 헤어져 시계 — 코등이 싸움이 시작된 뒤 붙어 있던 시간
     this.tsubaHint = false;
     this.startIntro();
   }
@@ -157,6 +158,7 @@ class Match {
       f.guard = null;
       f.pushT = f.brokenT = 0;
     }
+    this.bindT = 0;
     for (const ai of this.ai.values()) ai.reset();
     this.refs.lower();
     this.phase = 'fight';
@@ -178,6 +180,7 @@ class Match {
       f.closeT = 0;
       f.buffer = null;
     }
+    this.bindT = 0;
     this.refs.stop();
     this.say(text, { dur: 1.2 });
     Sound.fx.ka(undefined, 0.9);
@@ -366,17 +369,16 @@ class Match {
   }
 
   // ── 헤어져 (코등이 싸움이 길어짐) ──
+  // 코등이 싸움이 시작되면 시계가 감. 치더라도 떨어지지 않고 붙어 있으면 이어서 셈 (예전엔 칠 때마다 처음부터 세서 붙은 채로 수십 초가 가기도 했음).
+  // 서로 WAKARE_APART보다 멀리 떨어지거나 옆으로 비켜 줄이 어긋나면 처음부터. 치는 중이거나 판정을 기다리는 중이면 끝난 뒤에 선고
   checkWakare(dt) {
     const L = this.left, R = this.right;
-    const close = Math.abs(R.x - L.x) < 1.05 && Math.abs(R.z - L.z) < CONFIG.BODY_DEPTH;
-    if (!close || L.state === 'attack' || R.state === 'attack') {
-      L.closeT = 0;
-      R.closeT = 0;
-      return;
-    }
-    L.closeT += dt;
-    R.closeT += dt;
-    if (L.closeT >= CONFIG.WAKARE_TIME) this.wakare();
+    const gap = Math.abs(R.x - L.x), inLine = Math.abs(R.z - L.z) < CONFIG.BODY_DEPTH;
+    const busy = L.state === 'attack' || R.state === 'attack';
+    // 가까이 서 있던 시간 — 빈틈 'close'에 씀
+    for (const f of this.fighters) f.closeT = gap < 1.05 && inLine && !busy ? f.closeT + dt : 0;
+    this.bindT = this.tsubaOn || (this.bindT > 0 && inLine && gap < CONFIG.WAKARE_APART) ? this.bindT + dt : 0;
+    if (this.bindT >= CONFIG.WAKARE_TIME && !busy && !this.pending) this.wakare();
   }
 
   wakare() {
