@@ -52,8 +52,12 @@ function leadTime(type) {
 class AIController {
   constructor(me, level, style) {
     this.me = me;
-    this.lv = clamp(level | 0, 0, AI_LEVELS.length - 1);
-    this.L = AI_LEVELS[this.lv];
+    // 실력 — AI_LEVELS 단계(0~3). 1.5처럼 사이 값이면 두 단계를 섞어 씀
+    this.lv = clamp(+level || 0, 0, AI_LEVELS.length - 1);
+    const i = Math.min(Math.floor(this.lv), AI_LEVELS.length - 2), u = this.lv - i;
+    const A = AI_LEVELS[i], B = AI_LEVELS[i + 1];
+    this.L = {};
+    for (const k in A) this.L[k] = A[k] + (B[k] - A[k]) * u;
     this.styleName = AI_STYLES[style] ? style : '머리';
     this.S = AI_STYLES[this.styleName];
     me.speedMul = this.L.speed;
@@ -120,7 +124,7 @@ class AIController {
     const a = o.attack;
     return {
       t: this.clock, x: o.x, z: o.z, vx: o.vx, vz: o.vz, st: o.state, key: o.openKey(), face: o.facing, push: o.pushT > 0 ? o.pushN : 0,
-      atk: a ? { id: a.id, type: a.type, t: a.t, im: a.im, back: a.back, res: a.resolved, contact: a.result ? a.result.contact : null } : null,
+      atk: a ? { id: a.id, type: a.type, t: a.t, im: a.im, back: a.back, res: a.resolved, contact: a.result ? a.result.contact : null, press: !!a.press } : null,
     };
   }
 
@@ -231,6 +235,7 @@ class AIController {
     // 1) 공격 중 — 이어 치기(연속 기술)만 생각. 상대가 막고 있으면 허리로 이어 침
     if (me.state === 'attack') {
       const a = me.attack;
+      if (a.press) this.combo = null;   // 막혀서 밀고 들어가는 중 — 이어 치지 않고 코등이 싸움으로
       if (this.combo && a.resolved && a.t >= a.tot + a.extra - 0.13) {
         const type = P.key === 'guard' && chance(this.readGuard() + 0.2) ? 'do' : this.combo.type;
         this.combo = null;
@@ -280,6 +285,8 @@ class AIController {
       }
     }
     if (me.guard) { go(0, 0); return; }
+    // 막아 낸 상대가 그대로 밀고 들어옴 — 받아치지 않았으면 물러나지 않고 받아서 코등이 싸움으로
+    if (P.atk && P.atk.press && d < 1.6) { this.evadeT = 0; go(0, 0); return; }
     if (this.evadeT > 0) {
       this.evadeT -= dt;
       if (this.evadeBack) go(-1, 0); else go(0, this.sideDir);

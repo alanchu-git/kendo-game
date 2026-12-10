@@ -1,5 +1,5 @@
 'use strict';
-/* 토너먼트 — 16명 개인전, 16강부터 결승까지. 플레이어 말고는 모두 NPC, NPC끼리의 경기는 결과만 계산 */
+/* 토너먼트 — 32명 개인전, 32강부터 결승까지 다섯 경기. 플레이어 말고는 모두 NPC, NPC끼리의 경기는 결과만 계산 */
 
 const NAME_POOL = {
   family: ['김', '이', '박', '최', '정', '강', '조', '윤', '장', '임', '한', '오', '서', '신', '권', '황', '안', '송', '전', '홍', '유', '고', '문', '양', '손', '배', '백', '허', '남', '노'],
@@ -9,13 +9,27 @@ const NAME_POOL = {
   hall: ['청운', '백록', '송학', '태극', '무심', '정심', '한빛', '진검', '명덕', '화랑', '청룡', '해동', '일심', '충무', '성검', '무영', '도담', '솔뫼'],
 };
 
+/* NPC 자세 인원 — STANCE_ODDS 비율대로 n명을 나눔. 소수점 아래로 남는 자리는 남은 몫이 큰 자세부터 한 명씩 (31명이면 중단 19 · 상단 6 · 이도류 6) */
+function stanceCounts(n) {
+  const keys = Object.keys(STANCE_ODDS), total = keys.reduce((s, k) => s + STANCE_ODDS[k], 0);
+  const exact = keys.map((k) => (STANCE_ODDS[k] / total) * n), c = {};
+  keys.forEach((k, i) => { c[k] = Math.floor(exact[i]); });
+  const short = n - keys.reduce((s, k) => s + c[k], 0);
+  keys.map((k, i) => [k, exact[i] - c[k]]).sort((a, b) => b[1] - a[1]).slice(0, short).forEach(([k]) => c[k]++);
+  return c;
+}
+
 class Tournament {
   constructor(playerName, playerColor, playerStance = 'chudan', playerDojo = '') {
+    this.size = 1 << ROUND_NAMES.length;   // 출전 선수 수 (32명)
     this.playerColor = playerColor;
     this.player = { name: playerName, aff: playerDojo || '도전자', dan: 0, isPlayer: true, rating: 4.5, stance: playerStance };
     const used = new Set([playerName]);
     const npcs = [];
-    while (npcs.length < 15) {
+    // 자세는 비율대로 인원을 맞춰 차례로 나눠 줌 — 대진 자리는 아래에서 섞음
+    const counts = stanceCounts(this.size - 1);
+    const stances = Object.keys(counts).flatMap((k) => Array(counts[k]).fill(k));
+    while (npcs.length < this.size - 1) {
       const name = pick(NAME_POOL.family) + pick(NAME_POOL.given);
       if (used.has(name)) continue;
       used.add(name);
@@ -24,14 +38,14 @@ class Tournament {
         name, dan,
         aff: `${pick(NAME_POOL.region)} ${pick(NAME_POOL.hall)}검도관`,
         style: pick(Object.keys(AI_STYLES)),
-        stance: weighted(STANCE_ODDS),   // 대부분 중단, 가끔 상단·이도류
+        stance: stances[npcs.length],
         look: pick(LOOKS.options),
         rating: dan + rand(-0.8, 0.8),
       });
     }
     shuffle(npcs);
     this.entrants = npcs;
-    this.entrants.splice(randInt(0, 15), 0, this.player);
+    this.entrants.splice(randInt(0, this.size - 1), 0, this.player);
     this.rounds = [this.entrants.slice()];   // 라운드마다 남은 선수 (대진 순서)
     this.results = [];                        // 라운드마다 경기 결과 [{a, b, winner, score:[a점, b점]}]
     this.round = 0;

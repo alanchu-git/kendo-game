@@ -217,6 +217,7 @@ class Fighter {
     this.guard = null;                 // 막기 { t, dur, held, type: 'men'|'kote', typeT }
     this.blockJolt = 0;                // 막아 낸 순간 칼이 흔들리는 정도 (1 → 0)
     this.counterT = 0;                 // 막아 낸 직후 남은 받아치기 시간
+    this.guardLatch = false;           // 코등이 싸움에 들어가며 막기를 내림 — 누르고 있던 Space는 상대가 칠 때만 칼을 듦
     this.turn = null;                  // 돌아서는 중 { t, dur, flipped } — 상대가 등 뒤로 감
     this.tsuba = false;                // 코등이 싸움 중 (시합이 정함)
     this.tsubaGap = CONFIG.TSUBA.dist; // 그때 두 사람 몸 중심 거리 — 손이 가운데에서 만나게 맞춤
@@ -255,6 +256,7 @@ class Fighter {
     this.buffer = null;
     this.guard = null;
     this.counterT = 0;
+    this.guardLatch = false;
     this.trail.length = 0;
     this.stunT = 0;
     this.turn = null;
@@ -441,8 +443,13 @@ class Fighter {
 
   /* 막기 — Space를 누르는 동안 칼을 들고, 상대가 치는 부위(머리·손목)로 칼이 자동으로 옮겨 감 */
   updateGuard(dt, inp, opp) {
-    if (inp.guard && this.actionable) { if (!this.guard) this.raiseGuard(Infinity, true); }
+    // 코등이 싸움에 들어갈 때부터 누르고 있던 Space는 상대가 칠 때만 칼을 듦 (튕겨내기는 안 됨). 한 번 떼면 다시 보통 막기
+    const latched = this.guardLatch && !(opp.attack && !opp.attack.resolved);
+    if (inp.guard && this.actionable) {
+      if (!this.guard && !latched) { this.raiseGuard(Infinity, true); if (this.guardLatch) this.guard.canPerfect = false; }
+    }
     else if (this.guard && this.guard.held) this.guard = null;
+    if (!inp.guard) this.guardLatch = false;
     const g = this.guard;
     if (!g) return;
     const oa = opp.attack;
@@ -558,8 +565,13 @@ class Fighter {
     }
     // 잔심 — planFollow에서 정한 대로 빠져나가거나, 물러나거나, 몸으로 부딪힘
     if (a.resolved) {
+      if (a.press && opp.state === 'attack') {   // 막은 쪽이 받아쳤으면 그 자리에서 멈춤
+        a.press = false;
+        a.fx = (this.x - a.xi) * f;
+        a.fdur = Math.max(1e-3, a.t - a.im);
+      }
       const q = clamp((a.t - a.im) / a.fdur, 0, 1);
-      const e = a.pass ? 1 - Math.pow(1 - q, 1.7) : easeOut(q);
+      const e = a.pass ? 1 - Math.pow(1 - q, 1.7) : a.press ? q * q * q : easeOut(q);   // 막혀서 밀고 들어갈 때는 머뭇거리다 마지막에 몸으로 부딪힘
       this.x = a.xi + f * a.fx * e;
       this.z = a.zi + a.fz * (a.pass ? easeOut(clamp(q / 0.28, 0, 1)) : e);   // 옆으로는 먼저 비켜 상대 몸을 피함
     }
@@ -576,7 +588,8 @@ class Fighter {
    * 친 뒤 어떻게 빠지나 (잔심)
    *  빼면서 치기: 몇 걸음 크게 물러나며 칼을 세워 상대를 겨눔
    *  머리·허리가 맞음(스침 포함): 상대 옆을 지나 쭉 빠져나감 — 허리는 벤 쪽인 내 왼쪽, 머리는 내 오른쪽 옆. W·S를 누르고 쳤으면 그쪽
-   *  막기·짧은 칼·받아허리에 막힘: 그 자리에서 멈춤 (막은 쪽이 받아칠 틈)
+   *  막기·짧은 칼에 막힘: 그대로 밀고 들어가 코등이 싸움. 처음엔 천천히 들어가 막은 쪽이 받아칠 틈이 있고, 받아치면 그 자리에서 멈춤
+   *  튕겨났거나 받아허리에 받힘: 그 자리에서 멈춤
    *  손목, 겨눈 칼끝에 걸림, 너무 붙어서 침: 그대로 들어가 몸으로 부딪힘(몸받음) → 코등이 싸움
    *  경계선이 가까우면 선을 넘지 않을 만큼만 감 (상대 뒤에 자리가 없으면 빠져나가지 않음)
    */
@@ -605,7 +618,12 @@ class Fighter {
       a.fdur = N.time * (0.55 + 0.45 * a.fx / (ahead + N.beyond));
       a.nuke = a.type === 'do' ? 'doNuke' : 'menNuke';
     } else if (c === 'deflect' && J.blocked) {
-      a.fx *= 0.25;
+      if (J.perfect || opp.state === 'attack') a.fx *= 0.25;   // 튕겨났거나 상대가 받아 베는 중
+      else {
+        a.fx = Math.min(clamp(ahead - CONFIG.TSUBA.dist, 0, N.crash), room);
+        a.fdur = N.press;
+        a.press = true;
+      }
     } else if (c !== 'whiff') {
       // 손목, 겨눈 칼끝에 걸림, 너무 붙어서 침, 상대 뒤에 자리가 없음 — 그대로 들어가 몸으로 부딪힘
       a.fx = Math.min(clamp(ahead - CONFIG.TSUBA.dist, 0, N.crash), room);

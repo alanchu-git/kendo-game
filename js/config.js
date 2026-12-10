@@ -32,7 +32,7 @@ const CONFIG = {
   //  beyond: 상대를 지나 더 가는 거리, dz: 지나갈 때 옆으로 비키는 거리, time: 빠져나가는 시간, room: 상대 뒤에 이만큼 자리가 없으면 빠져나가지 않음
   //  hiki·hikiTime: 빼면서 치기는 친 뒤 이만큼 크게 물러나며 칼끝으로 상대를 겨눔
   //  crash: 막히거나 너무 붙어 쳤으면 그대로 들어가 몸으로 부딪힘(코등이 싸움) — 앞으로 가는 최대 거리
-  NUKE: { beyond: 2.0, dz: 0.52, time: 0.95, room: 1.0, hiki: 1.1, hikiTime: 0.5, crash: 1.0 },
+  NUKE: { beyond: 2.0, dz: 0.52, time: 0.95, room: 1.0, hiki: 1.1, hikiTime: 0.5, crash: 1.0, press: 0.5 },
 
   // ── 코등이 싸움 (몸이 붙어 서로 코등이를 맞댐) ──
   //  enter·exit: 몸 중심 거리가 enter보다 가까우면 들어가고 exit보다 멀어지면 풀림, dist: 붙어 있을 때 거리
@@ -84,7 +84,7 @@ const SIDE = {
 };
 
 const TOURNAMENT_NAME = '제27회 전국 사회인 검도 대회';
-const ROUND_NAMES = ['16강', '8강', '4강', '결승'];
+const ROUND_NAMES = ['32강', '16강', '8강', '4강', '결승'];
 
 /* 타격 부위 — mark는 득점 기록판 표시 (규칙 운영요령: ㉤ 머리, ㉦ 손목, ㉭ 허리, ㉥ 반칙) */
 const TARGETS = {
@@ -166,7 +166,6 @@ const STANCES = {
   chudan: {
     name: '중단', short: '중단',
     desc: '칼끝으로 중심을 지키는 기본 자세 — 어설픈 머리·손목은 칼끝에 걸림',
-    help: '중단 — 가만히 겨누면 어설픈 머리·손목은 칼끝에 걸림',
     open: { kote: 1, men: 1, do: 1 },
     parry: { keys: ['idle'], kote: 0.72, men: 0.72 },
     attacks: {},
@@ -174,7 +173,6 @@ const STANCES = {
   jodan: {
     name: '상단', short: '상단',
     desc: '칼을 머리 위로 들고 먼 거리에서 한 손으로 빠르게 침 — 대신 손목·허리가 열림',
-    help: '상단 — 먼 거리에서 한 손으로 빠르게 침 · 손목·허리가 열림',
     open: { kote: 1.30, men: 0.90, do: 1.25 },
     parry: null,
     target: { kote: { x: 0.20, y: 1.92 } },
@@ -187,7 +185,6 @@ const STANCES = {
   nito: {
     name: '이도류', short: '이도',
     desc: '짧은 칼은 막기만 하고 득점은 긴 칼로만 — 머리·손목은 짧은 칼이 걸어 막지만 허리가 활짝 열림',
-    help: '이도류 — 짧은 칼이 막고 득점은 긴 칼로만 · 허리가 열림',
     open: { kote: 0.90, men: 0.85, do: 1.40 },
     parry: { keys: ['idle', 'close', 'fwd', 'back', 'side'], kote: 0.92, men: 0.85, block: true },
     guardBoth: true,
@@ -205,16 +202,20 @@ for (const s in STANCES) {
   STANCE_ATTACKS[s] = {};
   for (const t in ATTACKS) STANCE_ATTACKS[s][t] = Object.assign({}, ATTACKS[t], STANCES[s].attacks[t] || {});
 }
-/* NPC 자세가 나오는 비율 */
-const STANCE_ODDS = { chudan: 0.66, jodan: 0.22, nito: 0.12 };
+/* NPC 자세 비율 — 대회마다 이 비율대로 인원을 맞춤 (NPC 31명이면 중단 19 · 상단 6 · 이도류 6, tournament.js stanceCounts)
+ *  실제 대회에는 상단·이도류가 많아야 한두 명이지만 게임이라 늘림 */
+const STANCE_ODDS = { chudan: 0.6, jodan: 0.2, nito: 0.2 };
 
-/* NPC 난이도 — 16강, 8강, 4강, 결승 */
+/* NPC 실력 기준 네 단계 — 0이 가장 약하고 3이 가장 셈. 시합에서 쓰는 실력은 아래 ROUND_SKILL (사이 값이면 두 줄을 섞어 씀) */
 const AI_LEVELS = [
   { reaction: 0.42, aggression: 0.50, precision: 0.32, dodge: 0.10, punish: 0.30, debana: 0.10, feint: 0.00, hiki: 0.05, speed: 0.90, hover: 2.80 },
   { reaction: 0.32, aggression: 0.65, precision: 0.20, dodge: 0.22, punish: 0.50, debana: 0.25, feint: 0.15, hiki: 0.15, speed: 0.96, hover: 2.75 },
   { reaction: 0.25, aggression: 0.80, precision: 0.12, dodge: 0.35, punish: 0.70, debana: 0.45, feint: 0.30, hiki: 0.30, speed: 1.00, hover: 2.72 },
   { reaction: 0.19, aggression: 0.95, precision: 0.06, dodge: 0.45, punish: 0.85, debana: 0.65, feint: 0.45, hiki: 0.45, speed: 1.04, hover: 2.70 },
 ];
+/* 회전마다 NPC 실력 (AI_LEVELS 단계) — 32강, 16강, 8강, 4강, 결승. 위로 올라갈수록 셈.
+ *  3보다 센 단계는 지금 AI로는 만들기 어려움 — 반응·거리 감각을 더 올린 다섯째 단계를 여러 가지로 넣어 봤지만 3보다 세지지 않았음 (2026-12-10 시험) */
+const ROUND_SKILL = [0, 0.75, 1.5, 2.25, 3];
 
 /* NPC 특기 — kaeshi: 받아허리를 쓰는 정도 */
 const AI_STYLES = {

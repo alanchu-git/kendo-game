@@ -27,7 +27,7 @@ const fakeCtx = new Proxy({}, {
 global.fakeCtx = fakeCtx;
 global.document = { getElementById: () => null, createElement: () => ({ getContext: () => fakeCtx, width: 0, height: 0 }), addEventListener() {} };
 
-const files = ['config', 'util', 'input', 'touch', 'audio', 'camera', 'stage', 'fighter', 'fighter-draw', 'referee', 'ai', 'match', 'tournament', 'screens'];
+const files = ['config', 'util', 'input', 'touch', 'audio', 'camera', 'stage', 'fighter', 'fighter-draw', 'referee', 'ai', 'match', 'tournament', 'screens', 'manual'];
 for (const f of files) vm.runInThisContext(fs.readFileSync(path.join(root, 'js', f + '.js'), 'utf8'), { filename: f + '.js' });
 
 vm.runInThisContext(`
@@ -85,7 +85,8 @@ function report(level, style, n, playerLevel, pStance = 'chudan', nStance = 'chu
 `);
 
 if (mode === 'matches') {
-  for (let lv = 0; lv < 4; lv++) vm.runInThisContext(`report(${lv}, pick(Object.keys(AI_STYLES)), ${N}, 2)`);
+  // 회전마다 NPC 실력 (ROUND_SKILL) — 32강부터 결승까지
+  vm.runInThisContext(`ROUND_SKILL.forEach((s) => report(s, pick(Object.keys(AI_STYLES)), ${N}, 2))`);
   vm.runInThisContext(`report(3, '받아치기', ${N}, 3)`);
 } else if (mode === 'guard') {
   // 플레이어 입력을 대본으로: idle = 가만히, wall = 칼이 닿을 거리에서 Space만 누름, counter = 막은 뒤 0.2초 뒤 머리,
