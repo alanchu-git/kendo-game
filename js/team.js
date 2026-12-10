@@ -3,6 +3,8 @@
  * 단체전 — 3인조(선봉·중견·주장) 16팀 토너먼트, 16강부터 결승까지 네 경기
  *  승자수법(대한검도회 규칙 제8조): 이긴 사람 수 → 같으면 딴 판 수 → 같으면 대표전(시간 제한 없이 한 판 승부, 플레이어가 나감)
  *  흐름: 대진표 → 두 팀 소개 → 정렬·례 → 우리 팀 파이팅 → 선봉전·중견전·주장전 (→ 대표전) → 정렬·례 → 결과
+ *  재도전: 팀이 졌어도 내 시합을 지지 않았으면(이기거나 비김) 같은 상대와 그 경기를 처음부터 다시 함 — 탈락은 내가 졌을 때만
+ *       (실제 대회에는 없음. 동료 시합은 반반쯤이라, 내가 다 이겨도 동료 둘이 져서 떨어지는 일이 한 경기에 10~25%였음)
  *  정렬(경기자 요령 『정렬』): 선봉·2위(3인조는 중견)는 호구를 갖추고 죽도를 들며, 나머지(주장)는 호면·호완을 벗고 섬.
  *       경기가 모두 끝난 뒤의 정렬에서는 마지막 경기자만 호구를 갖추고 죽도를 듦
  *  파이팅은 례를 마치고 첫 시합 전에 경기장 밖에서 — 시합 중 선수석에서 성원하는 것은 규칙에 어긋남
@@ -17,6 +19,7 @@ const TEAM_TIPS = [
   '단체전 개인 시합은 시간이 끝나 판 수가 같으면 비김 — 연장이 없습니다.',
   '대표전은 시간 제한 없이 먼저 한 판을 따는 쪽이 이깁니다. 팀을 대표해 플레이어가 나갑니다.',
   '팀 동료의 시합은 지켜보거나 건너뛸 수 있습니다. 건너뛰면 결과만 계산합니다.',
+  '팀이 져도 내 시합을 지지 않았으면 같은 상대와 다시 겨룹니다 — 탈락은 내가 졌을 때만입니다.',
 ];
 
 class TeamTournament {
@@ -65,6 +68,7 @@ class TeamTournament {
     this.round = 0;
     this.lost = false;
     this.champion = false;
+    this.retries = 0;    // 이번 회전에서 다시 도전한 횟수 (팀은 졌지만 내 시합은 지지 않았을 때)
     this.cur = null;     // 지금 치르는 팀 시합
   }
 
@@ -178,6 +182,7 @@ function calmAI(ai) {
     precision: L.precision + k.precision, hover: L.hover + k.hover,
   });
   ai.S = Object.assign({}, ai.S, { aggr: ai.S.aggr * k.aggr });
+  ai.me.kamae = k.kamae;
 }
 
 // ── 례·시상식 연출 도구 (ceremony.js도 씀) ──
@@ -452,7 +457,7 @@ const TeamBoardScene = {
       ctx.fill();
       ctx.restore();
       lines.forEach((l, i) => brushText(ctx, l, 640, top + 10 + lh / 2 + i * lh, size, { weight: 'normal' }));
-      brushText(ctx, `내 자리 — ${TEAM_POS[T.pos]} (${T.pos + 1}번)`, 640, top - 22, 20, { color: COLORS.red, weight: 'normal' });
+      brushText(ctx, `내 자리 — ${TEAM_POS[T.pos]} (${T.pos + 1}번)` + (T.retries ? ` · 재도전 ${T.retries}번째` : ''), 640, top - 22, 20, { color: COLORS.red, weight: 'normal' });
     } else if (n === 'done') {
       const w = T.won(cur), t = T.tally(cur);
       const how = cur.daihyo ? '대표전에서' : t.w[0] !== t.w[1] ? `${t.w[0]}승 ${t.w[1]}패로` : `판 수 ${t.p[0]} : ${t.p[1]}로`;
@@ -746,21 +751,34 @@ const TeamResultScene = {
     this.cur = T.cur;
     this.rn = T.roundName;
     this.won = !!T.won(this.cur);
-    T.finishRound(this.won);
-    if (this.won) Game.recordTeam(T.round);
+    // 재도전 — 팀이 졌어도 내 시합을 지지 않았으면(비김 포함) 같은 상대와 다시. 대표전까지 갔다 졌으면 내가 진 것
+    const mine = this.cur.bouts[T.pos];
+    this.retry = !this.won && !this.cur.daihyo && !!mine && mine.winner !== 'R';
+    if (!this.retry) T.finishRound(this.won);
+    if (this.won) { Game.recordTeam(T.round); T.retries = 0; }
     if (T.champion) { Game.teamTitles++; store.set('teamTitles', Game.teamTitles); }
     Sound.play(null);
-    this.btn = { x: 500, y: 640, w: 280, h: 58, primary: true, size: 26, label: !this.won ? '처음으로' : T.champion ? '시상식' : '대진표로' };
+    this.btn = this.retry
+      ? { x: 372, y: 640, w: 260, h: 58, primary: true, size: 26, label: '다시 도전' }
+      : { x: 500, y: 640, w: 280, h: 58, primary: true, size: 26, label: !this.won ? '처음으로' : T.champion ? '시상식' : '대진표로' };
+    this.quitBtn = this.retry ? { x: 650, y: 643, w: 260, h: 52, size: 22, label: '처음으로' } : null;
   },
   update(dt) {
     this.t += dt;
+    if (this.quitBtn && Input.wasPressed('Escape') && this.t > 0.6) { this.quit(); return; }
     if ((confirmPressed() && this.t > 0.6) || (Game.auto && this.t > 2.0)) this.next();
   },
-  click(x, y) { if (this.t > 0.4 && hitBtn(this.btn, x, y)) this.next(); },
+  click(x, y) {
+    if (this.t <= 0.4) return;
+    if (hitBtn(this.btn, x, y)) this.next();
+    else if (this.quitBtn && hitBtn(this.quitBtn, x, y)) this.quit();
+  },
+  quit() { Game.tour = null; Game.go(TitleScene); },
   next() {
     const T = Game.tour;
     T.cur = null;
-    if (!this.won) { Game.tour = null; Game.go(TitleScene); }
+    if (this.retry) { T.retries = (T.retries || 0) + 1; Game.go(TeamBoardScene); }   // 같은 상대와 입장·정렬부터 다시
+    else if (!this.won) { Game.tour = null; Game.go(TitleScene); }
     else if (T.champion) Game.go(AwardScene);
     else Game.go(BracketScene);
   },
@@ -770,6 +788,10 @@ const TeamResultScene = {
     if (this.won) {
       sealStamp(ctx, 640, 120, 120, '勝', { rot: -0.06 });
       brushText(ctx, `${this.rn} 승리!`, 640, 220, 44);
+    } else if (this.retry) {
+      enso(ctx, 640, 118, 86, 0.25);
+      brushText(ctx, '再', 640, 118, 104, { color: '#2a201a' });
+      brushText(ctx, `${this.rn} — 팀이 졌습니다`, 640, 220, 40);
     } else {
       enso(ctx, 640, 118, 86, 0.25);
       brushText(ctx, '敗', 640, 118, 104, { color: '#2a201a' });
@@ -779,9 +801,11 @@ const TeamResultScene = {
     const t = T.tally(cur);
     brushText(ctx, `${T.player.name}  ${t.w[0]}승 ${t.p[0]}판  :  ${t.w[1]}승 ${t.p[1]}판  ${cur.opp.name}`, 640, 262, 22, { weight: 'normal' });
     const last = T.roundNames.length - 1;
-    let msg = this.won ? (T.champion ? '결승까지 모두 이겼습니다 — 단체전 우승!' : `다음은 ${T.roundNames[Math.min(last, T.round)]}입니다.`) : '지면 처음부터 — 새 대회에서 다시 도전하세요.';
+    let msg = this.won ? (T.champion ? '결승까지 모두 이겼습니다 — 단체전 우승!' : `다음은 ${T.roundNames[Math.min(last, T.round)]}입니다.`)
+      : this.retry ? '내 시합은 지지 않았으니 같은 상대와 다시 겨룹니다 — 탈락은 내가 졌을 때만입니다.' : '내가 졌으니 처음부터 — 새 대회에서 다시 도전하세요.';
     if (cur.daihyo && !T.champion) msg = `승수·판수가 같아 대표전에서 ${this.won ? '이겼습니다' : '졌습니다'} — ` + msg;   // 위 줄 성적이 같아 보이는 까닭
     brushText(ctx, msg, 640, 604, 22, { weight: 'normal', color: '#4a3826' });
     drawButton(ctx, this.btn, hitBtn(this.btn, Game.mouse.x, Game.mouse.y));
+    if (this.quitBtn) drawButton(ctx, Object.assign({}, this.quitBtn, { label: Touch.on ? this.quitBtn.label : this.quitBtn.label + ' (Esc)' }), hitBtn(this.quitBtn, Game.mouse.x, Game.mouse.y));
   },
 };

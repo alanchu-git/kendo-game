@@ -6,6 +6,7 @@
  *   node tools/sim.js skills 8    중단 대 중단·상단·이도류, 실력별로 시합 8번씩: 찌름·손목머리를 얼마나 쓰고 맞히는지
  *   node tools/sim.js guard 6     플레이어가 가만히 / Space로 막기만 / 막고 받아치기 / 막고 받아허리 / 받아허리 할 때 NPC가 어떻게 뚫는지
  *   node tools/sim.js stances 10  같은 실력 NPC끼리 자세(중단·상단·이도류)만 바꿔 시합 10번씩: 자세 사이 균형
+ *   node tools/sim.js activity 30 단체전 NPC끼리 시합(3분) 회전마다 30번씩: 1분에 몇 번 치는지, 안 치고 겨누기만 한 가장 긴 시간, 비김, 대표전(세 시합씩 묶어)
  */
 const fs = require('fs'), vm = require('vm'), path = require('path');
 const root = path.join(__dirname, '..');
@@ -171,6 +172,52 @@ if (mode === 'matches') {
     }
   `);
   for (const lv of [0.5, 2, 3]) for (const [a, b] of [['chudan', 'chudan'], ['chudan', 'jodan'], ['chudan', 'nito']]) vm.runInThisContext(`skills(${lv}, '${a}', '${b}', ${N})`);
+} else if (mode === 'activity') {
+  // 단체전 NPC끼리 시합(3분, 비김 있음) — 신중(calmAI, 실제 동료 시합)과 보통을 나란히
+  vm.runInThisContext(`
+    function activity(r, n, calm) {
+      const st = { atk: 0, fight: 0, gaps: [], quiet: 0, draws: 0, pts: 0, hits: 0, blocked: 0, valid: 0, team: [], daihyo: 0 };
+      const lv = () => clamp(TEAM_ROUND_SKILL[r] + pick(POS_LV) + rand(-0.15, 0.15), 0, 3);
+      const stance = () => { const x = Math.random(); return x < STANCE_ODDS.chudan ? 'chudan' : x < STANCE_ODDS.chudan + STANCE_ODDS.jodan ? 'jodan' : 'nito'; };
+      for (let i = 0; i < n; i++) {
+        let ended = null;
+        const m = new Match({ round: r, draw: true, time: TEAM_MATCH_TIME,
+          left: { name: 'A', color: 'white', isPlayer: false, level: lv(), style: pick(Object.keys(AI_STYLES)), stance: stance() },
+          right: { name: 'B', color: 'blue', isPlayer: false, level: lv(), style: pick(Object.keys(AI_STYLES)), stance: stance() },
+          onEnd: (res) => { ended = res; } });
+        if (calm) for (const ai of m.ai.values()) calmAI(ai);
+        const orig = m.onImpact.bind(m);
+        m.onImpact = (att, def) => { orig(att, def); const J = m.lastJudge; st.hits++; if (J.blocked) st.blocked++; if (J.flags >= 2) st.valid++; };
+        const last = new Map();
+        let gap = 0, gapMax = 0, prev = m.clock;
+        const close = () => { if (gap > gapMax) gapMax = gap; if (gap >= 10) st.quiet += gap; gap = 0; };
+        for (let t = 0; !ended && t < 900; t += 1 / 60) {
+          m.update(1 / 60);
+          if (m.clock < prev) { st.fight += 1 / 60; gap += 1 / 60; }
+          prev = m.clock;
+          for (const f of m.fighters) {
+            const a = f.attack;
+            if (a && last.get(f) !== a.id) { last.set(f, a.id); if (!a.chain) { st.atk++; close(); } }
+          }
+        }
+        close();
+        st.gaps.push(gapMax);
+        if (ended && !ended.winner) st.draws++;
+        st.pts += m.left.points.length + m.right.points.length;
+        st.team.push({ w: ended && ended.winner ? (ended.winner === m.left ? 0 : 1) : -1, p: [m.left.points.length, m.right.points.length] });
+        if (st.team.length === 3) {   // 세 시합을 한 단체전으로 — 이긴 수, 판 수가 같으면 대표전
+          const w = [0, 0], p = [0, 0];
+          for (const b of st.team) { if (b.w >= 0) w[b.w]++; p[0] += b.p[0]; p[1] += b.p[1]; }
+          if (w[0] === w[1] && p[0] === p[1]) st.daihyo++;
+          st.team.length = 0;
+        }
+      }
+      st.gaps.sort((a, b) => a - b);
+      console.log(TEAM_ROUND_NAMES[r] + (calm ? ' 신중' : ' 보통') + ': 1분에 ' + (st.atk / (st.fight / 60)).toFixed(1) + '번 침 · 안 치고 겨누기만 한 가장 긴 시간 가운데값 ' + st.gaps[st.gaps.length >> 1].toFixed(0) + '초(가장 김 ' + st.gaps[st.gaps.length - 1].toFixed(0) + '초) · 10초 넘게 조용한 시간 ' + (100 * st.quiet / Math.max(1, st.fight)).toFixed(0) + '% · 비김 ' + st.draws + '/' + n + ' · 한 시합 ' + (st.pts / n).toFixed(1) + '판 · 겨룬 시간 ' + (st.fight / n).toFixed(0) + '초 · 맞은 칼 가운데 막힘 ' + (100 * st.blocked / Math.max(1, st.hits)).toFixed(0) + '%·한 판 ' + (100 * st.valid / Math.max(1, st.hits)).toFixed(0) + '% · 대표전 ' + st.daihyo + '/' + Math.floor(n / 3));
+    }
+  `);
+  const rounds = vm.runInThisContext('TEAM_ROUND_SKILL.length');
+  for (let r = 0; r < rounds; r++) for (const calm of [true, false]) vm.runInThisContext(`activity(${r}, ${N}, ${calm})`);
 } else if (mode === 'flow' || mode === 'teamflow') {
   // 전체 화면 흐름을 자동으로 — 개인전: 종목 → 준비 → 대진표 → 소개 → 시합 → 결과 … / 단체전: 대진표 → 팀 표 → 정렬·파이팅 → 시합들 → 정렬 → 결과 …
   vm.runInThisContext(`
@@ -184,7 +231,7 @@ if (mode === 'matches') {
       if (name !== last) {
         seen[name] = (seen[name] || 0) + 1;
         if (name === 'ResultScene') reached.push((Game.scene.r.playerWon ? 'W' : 'L') + Game.scene.r.roundPlayed);
-        if (name === 'TeamResultScene') reached.push((Game.scene.won ? 'W' : 'L') + Game.scene.rn);
+        if (name === 'TeamResultScene') reached.push((Game.scene.won ? 'W' : Game.scene.retry ? 'R' : 'L') + Game.scene.rn);   // R: 팀은 졌지만 내가 지지 않아 다시 도전
         if (name === 'AwardScene') champs++;
         last = name;
       }

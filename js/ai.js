@@ -1,6 +1,7 @@
 'use strict';
 /* NPC — 반응 시간만큼 늦게 보는 눈, 거리 싸움, 공격 계획, 막기·받아허리·피하기·받아치기, 빼면서 치기, 코등이 싸움, 상대 자세에 맞춘 싸움,
- *       찌름(중단 NPC — 게이지가 차면 다가오는 상대·막는 상대·상단·이도류에게), 손목머리(막는 상대·칼끝이 단단한 상대에게) */
+ *       찌름(중단 NPC — 게이지가 차면 다가오는 상대·막는 상대·상단·이도류에게), 손목머리(막는 상대·칼끝이 단단한 상대에게),
+ *       아무도 치지 않고 겨누기만 오래 하면 거리를 좁혀 먼저 들어감(AI_QUIET) */
 
 /* 기술 이름('men' 등)이나 기술 수치(자세별 수치, 받아허리 KAESHI 등) → 기술 수치 */
 const specOf = (t) => (typeof t === 'string' ? ATTACKS[t] : t);
@@ -115,6 +116,8 @@ class AIController {
     this.closeT = 0;
     this.combo = null;
     this.hold = false;
+    this.quietT = 0;       // 아무도 치지 않고 겨누기만 한 시간 (AI_QUIET)
+    this.readId = 0;       // 알아본 손목머리 허수의 공격 번호 — 이 허수에는 속지 않음
     this.tsubaT = 0;       // 코등이 싸움이 이어진 시간
     this.tsubaThink = 0;
     this.sepT = 0;         // 스스로 물러나 헤어지는 중
@@ -128,7 +131,7 @@ class AIController {
     const a = o.attack;
     return {
       t: this.clock, x: o.x, z: o.z, vx: o.vx, vz: o.vz, st: o.state, key: o.openKey(), face: o.facing, push: o.pushT > 0 ? o.pushN : 0,
-      atk: a ? { id: a.id, type: a.type, t: a.t, im: a.im, back: a.back, res: a.resolved, contact: a.result ? a.result.contact : null, press: !!a.press } : null,
+      atk: a ? { id: a.id, type: a.type, t: a.t, im: a.im, back: a.back, res: a.resolved, contact: a.result ? a.result.contact : null, press: !!a.press, feint: !!a.feint } : null,
     };
   }
 
@@ -170,6 +173,9 @@ class AIController {
   /* 손목머리를 쓰는 정도 — 막는 상대에게(허리 대신), 그냥 들어갈 때. 손목 특기면 더 자주 */
   kmGuard() { return clamp((0.22 + this.lv * 0.07) * (this.S.kotemen || 1), 0, 0.6); }
   kmP() { return clamp((0.03 + this.lv * 0.025) * (this.S.kotemen || 1) * (this.oppSt.parry && this.oppSt.parry.block ? 1.6 : 1), 0, 0.35); }
+  /* 상대 손목머리의 허수를 알아보는 정도 / 가만히 겨누다 허수에 움찔해 속는 정도 (KOTEMEN) */
+  readFeint() { return lerp(KOTEMEN.read[0], KOTEMEN.read[1], this.lv / 3); }
+  flinch() { return lerp(KOTEMEN.flinch[0], KOTEMEN.flinch[1], this.lv / 3); }
 
   /* 지금 거리에서 가장 좋은 기술 (bonus: 받아치기로 발구름 거리가 더 넉넉할 때, kaeshi: 막아 낸 직후라 허리는 받아허리로 나감) */
   best(d, key, hikiOnly = false, v = 0, bonus = 0, kaeshi = false) {
@@ -216,6 +222,10 @@ class AIController {
     const backRoom = C - me.x * -f;           // 등 뒤 경계선까지 남은 거리
     this.modeT += dt;
     this.debanaCool -= dt;
+    // 아무도 치지 않고 겨누기만 한 시간 — 길어지면 거리를 좁혀 먼저 들어가고 물러나지 않음 (AI_QUIET)
+    if (me.state === 'attack' || opp.state === 'attack' || me.tsuba) this.quietT = 0;
+    else this.quietT += dt;
+    const urge = clamp((this.quietT - AI_QUIET.start) / (AI_QUIET.full - AI_QUIET.start), 0, 1);
 
     const go = (ax, az) => {
       if (ax < 0 && backRoom < 0.95) ax = 0;
@@ -283,13 +293,24 @@ class AIController {
         } else if (R.atk.type === 'tsuki') {
           me.guard = null;   // 찌름은 막기로 못 막음 (손을 들면 목이 더 열림) — 물러나거나 비켜섬
           if (chance(L.dodge * S.dodge)) evade(chance(0.7));
+        } else if (R.atk.feint && chance(this.readFeint())) {
+          // 손목머리의 허수를 알아봄 — 손목으로 칼을 내리지 않고, 곧 올 머리를 받아허리로 받거나 막음 (실력이 좋을수록 잘 알아봄)
+          this.readId = R.atk.id;
+          if (chance(clamp(0.25 * (S.kaeshi || 1), 0, 0.6))) { strike('do', false, 0, 'kaeshi', false); return; }
+          me.raiseGuard(0.7);
+          me.guard.type = 'men';
+          me.guard.typeT = CONFIG.GUARD.switch;
+          me.guard.read = true;
+          me.guard.canPerfect = chance(0.2 + this.lv * 0.15);
         } else if (chance(L.dodge * S.dodge)) {
           const kaeshi = clamp(0.12 * (S.kaeshi || 1) * (0.6 + this.lv * 0.25), 0, 0.75);
-          if (left > CONFIG.GUARD.ready + 0.02 && chance(kaeshi)) { strike('do', false, 0, 'kaeshi', false); return; }   // 받아허리
+          const bite = () => { if (R.atk.feint) me.fooledT = Math.max(me.fooledT, KOTEMEN.fool); };   // 허수 손목을 막으려고 칼을 움직임 — 속음
+          if (left > CONFIG.GUARD.ready + 0.02 && chance(kaeshi)) { bite(); strike('do', false, 0, 'kaeshi', false); return; }   // 받아허리
           me.raiseGuard(0.5);
           me.guard.type = R.atk.type;                            // 칼을 드는 모습을 보고 바로 그쪽으로 막음
           me.guard.typeT = me.fooledT > 0 && R.atk.type === 'men' ? -me.fooledT : CONFIG.GUARD.switch;   // 허수 손목에 속았으면 머리로 늦게 돌아옴
           me.guard.canPerfect = chance(0.2 + this.lv * 0.15);   // 튕겨내기는 실력이 좋을수록
+          bite();
         } else if (chance(L.dodge * 0.5)) evade(chance(0.6));
       }
     }
@@ -381,9 +402,9 @@ class AIController {
       if (this.mode === 'hover') {
         if (chance(0.25)) this.want = L.hover + rand(-0.18, 0.22);
         // 상대가 밀고 들어올 때 물러나지 않고 버티기 (실력이 좋을수록 자주) — 물러나는 몸은 빈틈이 많음
-        this.hold = chance(0.15 + this.lv * 0.17);
+        this.hold = chance(0.15 + this.lv * 0.17) || chance(urge);
         const cornered = backRoom < 1.1 ? 2.2 : 1;
-        if (chance(L.aggression * S.aggr * 0.04 * cornered)) {
+        if (chance(Math.max(L.aggression * S.aggr * 0.04 * cornered, urge * AI_QUIET.press))) {
           this.plan = this.makePlan(P.key);
           this.mode = 'press';
           this.modeT = 0;
@@ -419,7 +440,7 @@ class AIController {
       if (this.modeT > 0.42) this.mode = 'hover';
     } else {
       // 거리 유지는 반응 시간만큼 늦게 따라감 — 그래서 재빨리 들어가면 거리를 잡을 수 있음
-      const dLate = (P.x - me.x) * f, want = this.want + this.hoverAdd;   // 손이 긴 상대에게서는 조금 더 떨어져 섬
+      const dLate = (P.x - me.x) * f, want = this.want + this.hoverAdd - urge * 0.3;   // 손이 긴 상대에게서는 조금 더 떨어져 섬. 오래 겨누기만 했으면 좁혀 들어감
       ax = dLate > want + 0.14 ? 1 : dLate < want - 0.14 && !(this.hold && dLate > 1.5) ? -1 : 0;
     }
     const dzLate = P.z - me.z;

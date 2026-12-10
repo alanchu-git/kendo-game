@@ -208,6 +208,7 @@ class Match {
     // 손목머리 — 허수 손목에 칼이 끌려 내려간 상대는 겨눔·막기·받아허리 어느 쪽이든 머리가 열리고, 칼끝에 걸리지도 않음
     const fooled = !!a.kotemen && def.fooledT > 0 && (STANCE_KEYS.has(key) || key === 'guard' || key === 'kaeshi');
     if (fooled) open = OPENNESS.fooled[type];
+    if (def.kamae) open *= def.kamae;   // 신중한 NPC끼리(단체전 동료 시합) — 자세가 단단해 깨끗이 맞기 어려움 (TEAM_CALM)
     let contact = contactOf(A, err, dz);
     const ds = distScore(A, err);
     const at = A.alignTol || 0.12;   // 이만큼 옆으로 어긋나도 괜찮음 (허리는 옆으로 베므로 넉넉함)
@@ -272,11 +273,16 @@ class Match {
     if (!was && f.tsukiReady && f === this.player) this.note(f, Touch.on ? '찌름 준비!' : '찌름 준비 — I!', true);
   }
 
-  /* 손목머리의 허수 손목이 닿음 — 득점은 없고, 상대 칼(막기)을 손목 쪽으로 끌어내림 */
+  /* 손목머리의 허수 손목이 닿음 — 득점은 없음. 손목을 막으려고 칼을 움직인 상대만 속아, 칼이 손목 쪽으로 끌려 내려감 (KOTEMEN):
+   *  막고 있던 상대, 받아허리로 받으려던 상대. 가만히 겨누던 NPC는 움찔하면 속음. 허수를 알아본 NPC는 속지 않음 */
   onFeint(att, def) {
     Sound.fx.tap();
+    const g = def.guard, ai = this.ai.get(def);
+    if (ai && ai.readId === att.attack.id) return;
+    const bite = !!g || (def.attack && def.attack.kaeshi) || (ai && def.actionable && chance(ai.flinch()));
+    if (!bite) return;
     def.fooledT = KOTEMEN.fool;
-    if (def.guard) { def.guard.type = 'kote'; def.guard.typeT = 0; }
+    if (g) { g.type = 'kote'; g.typeT = 0; }
     if (def === this.player) this.note(def, '손목은 허수 — 머리가 온다!', false);
   }
 

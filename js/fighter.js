@@ -496,7 +496,7 @@ class Fighter {
     if (!g) return;
     const oa = opp.attack;
     // 칼을 막 드는 중이면 처음부터 그 부위로, 이미 들고 있었으면 switch초 걸려 옮겨 감
-    if (oa && !oa.resolved && oa.type !== 'do' && oa.type !== 'tsuki' && oa.type !== g.type) {
+    if (oa && !oa.resolved && oa.type !== 'do' && oa.type !== 'tsuki' && oa.type !== g.type && !(g.read && oa.feint)) {   // 허수를 알아보고 든 칼은 손목으로 내리지 않음
       g.type = oa.type;
       g.typeT = this.fooledT > 0 ? -this.fooledT : g.t === 0 ? CONFIG.GUARD.switch : 0;   // 허수 손목에 끌려 내려간 칼은 머리로 늦게 돌아옴
     }
