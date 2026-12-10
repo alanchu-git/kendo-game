@@ -893,7 +893,7 @@ class Match {
       ctx.fillRect(X(a), y - 4, X(b) - X(a), 9);
     }
     // 기술마다 완벽한 거리 — 손목머리는 허수 손목이 닿는 거리(머리만 칠 때보다 멀리서 시작), 찌름은 중단만
-    const keys = Touch.on ? { kote: '', men: '', do: '', km: '', tsuki: '' } : { kote: ' J', men: ' K', do: ' L', km: ' J+K', tsuki: ' I' };
+    const keys = Touch.on ? { kote: '', men: '', do: '', km: '', tsuki: '' } : { kote: ' J', men: ' K', do: ' L', km: ' J→K', tsuki: ' I' };
     const kmSpec = Object.assign({}, p.kotemenSpec(), { ideal: p.kotemenSpec().ideal + o.targetShift('kote') });
     const rows = [['kote', '손목', sp('kote')], ['men', '머리', sp('men')], ['do', '허리', sp('do')], ['km', '손목머리', kmSpec]];
     if (p.canTsuki) rows.push(['tsuki', '찌름', sp('tsuki')]);

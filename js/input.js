@@ -49,7 +49,7 @@ const Input = (() => {
     },
     setTyping(v) { typing = v; if (v) { down.clear(); pressed.clear(); } },
     get typing() { return typing; },
-    /* 플레이어 조작: A/D 앞뒤, W/S 옆걸음, J 손목, K 머리, L 허리, I 찌름(중단·게이지가 가득 찼을 때), J+K 손목머리, Space 막기(누르는 동안) */
+    /* 플레이어 조작: A/D 앞뒤, W/S 옆걸음, J 손목, K 머리, L 허리, I 찌름(중단·게이지가 가득 찼을 때), J→K 손목머리(손목이 닿기 전에 K, 함께 눌러도 됨), Space 막기(누르는 동안) */
     player() {
       return {
         left: held('KeyA'),

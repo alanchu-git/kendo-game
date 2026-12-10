@@ -462,10 +462,11 @@ class Fighter {
         const why = !this.canTsuki ? 'stance' : this.gauge < TSUKI.max ? 'gauge' : this.tsuba ? 'close' : null;
         if (why) { this.denied = why; type = null; }
       }
-      // 손목머리 — 손목(머리)을 막 누르고 window초 안에 머리(손목)를 누름: 이미 나간 기술이면 손목머리로 바꾸고, 기다리던 기술이면 합침
+      // 손목머리 — 손목을 누르고 그 손목이 닿기 전에 머리 (머리를 먼저 눌렀으면 window초 안에 손목)
+      //  이미 나간 기술이면 손목머리로 바꾸고, 기다리던 기술이면 합침. 휴대폰에서 손목·머리를 차례로 빠르게 눌러도 나가게
       const pair = (a, b) => (a === 'kote' && b === 'men') || (a === 'men' && b === 'kote');
       if (type && this.state === 'attack' && this.attack && this.canKotemen(type)) { this.toKotemen(opp); type = null; }
-      else if (type && this.buffer && pair(this.buffer.type, type) && this.buffer.t > 0.15 - KOTEMEN.window) type = 'kotemen';
+      else if (type && this.buffer && pair(this.buffer.type, type) && (this.buffer.type === 'kote' || this.buffer.t > 0.15 - KOTEMEN.window)) type = 'kotemen';
       if (type) {
         if (this.actionable) this.startAttack(type, opp, inp);
         else this.buffer = { type, t: 0.15 };
@@ -587,18 +588,30 @@ class Fighter {
     const K = this.spec('kote'), F = KOTEMEN.feint;
     return Object.assign({}, K, F, { ideal: K.ideal + F.idealAdd });
   }
-  /* 지금 나간 손목(머리)을 손목머리로 바꿀 수 있나 — 막 시작했을 때(window초 안)만 */
+  /* 지금 나간 손목(머리)을 손목머리로 바꿀 수 있나
+   *  손목 → 머리: 손목이 닿기 전이면 언제든 (중단 0.18초·상단 0.16초) — 휴대폰에서 손목·머리를 차례로 눌러도 되게
+   *  머리 → 손목: 거의 함께 누른 것만 (window초 안) */
   canKotemen(type) {
     const a = this.attack;
-    if (!a || a.kotemen || a.kaeshi || a.resolved || a.t > KOTEMEN.window) return false;
-    return (a.type === 'kote' && type === 'men') || (a.type === 'men' && type === 'kote');
+    if (!a || a.kotemen || a.kaeshi || a.resolved) return false;
+    if (a.type === 'kote' && type === 'men') return a.t < a.im;
+    return a.type === 'men' && type === 'kote' && a.t <= KOTEMEN.window;
   }
   toKotemen(opp) {
     const prev = this.attack;
     const inp = { left: false, right: false, up: prev.side < 0, down: prev.side > 0 };
     if (prev.back) { if (this.facing > 0) inp.left = true; else inp.right = true; }
     this.startKotemen(opp, inp);
-    if (prev.type === 'kote') { this.attack.t = prev.t; this.attack.from = prev.from; this.attack.swung = prev.swung; }   // 손목으로 시작했으면 그대로 이어 감
+    if (prev.type !== 'kote') return;   // 머리로 시작했으면 처음부터 손목머리
+    // 손목으로 시작했으면 그 손목을 그대로 허수로 — 칼 든 모습과 닿는 때를 이어 가고, 발구름을 이미 정했으면 그 거리도 그대로
+    // (예전엔 발구름을 새로 정해 한 칸에 20cm쯤 튀고 더 들어갔음)
+    const a = this.attack, keep = ['t', 'from', 'swung', 'su', 'ls', 'im'];
+    if (prev.locked) keep.push('locked', 'L', 'adj', 'Lmin', 'x0', 'z0', 'ox0', 'lz');
+    for (const k of keep) a[k] = prev[k];
+    if (!prev.locked) return;
+    // 손목은 허수보다 가까운 거리를 노리고 들어가므로, 그만큼 이어지는 머리의 발구름을 줄임 (안 그러면 머리가 너무 붙어 맞음)
+    const A = a.spec, base = a.back ? A.hiki : A.lunge;
+    a.closer = prev.L - clamp((prev.ox0 - prev.x0) * this.facing - a.ideal, base - A.adj, base + A.adj);
   }
   /* 허수 손목이 닿는 순간 — 맞히지 않고 상대 칼을 끌어내린 뒤 바로 머리 (발구름을 다시 정함)
      상단·이도류(kotemenReach)는 손목에 닿은 자세에서 이어 감 — 칼을 머리 위에서 내리니, 그러지 않으면 반쯤 내리다 만 것처럼 보임 */
@@ -606,6 +619,7 @@ class Fighter {
     const prev = this.attack;
     if (match && match.onFeint) match.onFeint(this, opp);
     const A = Object.assign({}, this.spec('men'), KOTEMEN.men);
+    if (prev.closer) { A.lunge -= prev.closer; A.hiki -= prev.closer; }   // 손목에서 바꾼 손목머리 — 손목이 더 들어간 만큼 덜 들어감 (toKotemen)
     this.attack = {
       type: 'men', kotemen: true, chain: true, t: 0, id: ++ATTACK_SEQ, back: prev.back, side: prev.side, kaeshi: false, counter: false, spec: A,
       ideal: A.ideal + opp.targetShift('men'),
