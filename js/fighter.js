@@ -542,7 +542,7 @@ class Fighter {
     const side = (inp.down ? 1 : 0) - (inp.up ? 1 : 0);
     const A = kaeshi ? KAESHI : this.spec(type);
     this.attack = {
-      type, t: receive && guarded ? CONFIG.GUARD.ready : 0, id: ++ATTACK_SEQ, back, side, kaeshi, counter, spec: A,
+      type, t: receive && guarded ? CONFIG.GUARD.ready : 0, id: this.nextAttackId(), back, side, kaeshi, counter, spec: A,
       ideal: A.ideal + opp.targetShift(type),     // 상대 자세 때문에 부위가 옮겨 갔으면 그만큼 맞는 거리가 달라짐
       su: kaeshi ? Infinity : A.startup, im: kaeshi ? Infinity : A.impact,
       tot: kaeshi ? Infinity : A.total, ls: kaeshi ? Infinity : A.lungeStart,
@@ -570,7 +570,7 @@ class Fighter {
     this.counterT = 0;
     const A = this.kotemenSpec();
     this.attack = {
-      type: 'kote', feint: true, kotemen: true, morote: !!STANCES[this.stance].kotemenMorote, t: 0, id: ++ATTACK_SEQ, back, side, kaeshi: false, counter: false, spec: A,
+      type: 'kote', feint: true, kotemen: true, morote: !!STANCES[this.stance].kotemenMorote, t: 0, id: this.nextAttackId(), back, side, kaeshi: false, counter: false, spec: A,
       ideal: A.ideal + opp.targetShift('kote'),
       su: A.startup, im: A.impact, tot: A.total, ls: A.lungeStart,
       locked: false, L: 0, x0: this.x, z0: this.z, ox0: opp.x, lz: 0, rz: 0,
@@ -621,7 +621,7 @@ class Fighter {
     const A = Object.assign({}, this.spec('men'), KOTEMEN.men);
     if (prev.closer) { A.lunge -= prev.closer; A.hiki -= prev.closer; }   // 손목에서 바꾼 손목머리 — 손목이 더 들어간 만큼 덜 들어감 (toKotemen)
     this.attack = {
-      type: 'men', kotemen: true, chain: true, t: 0, id: ++ATTACK_SEQ, back: prev.back, side: prev.side, kaeshi: false, counter: false, spec: A,
+      type: 'men', kotemen: true, chain: true, t: 0, id: this.nextAttackId(), back: prev.back, side: prev.side, kaeshi: false, counter: false, spec: A,
       ideal: A.ideal + opp.targetShift('men'),
       su: A.startup, im: A.impact, tot: A.total, ls: A.lungeStart,
       locked: false, L: 0, x0: this.x, z0: this.z, ox0: opp.x, lz: 0, rz: 0,
@@ -882,6 +882,9 @@ class Fighter {
     if (this.state !== 'attack' || !a || a.type !== 'do' || this.pose.yaw >= -0.1) return false;
     return !a.pass || a.passSide === -this.facing || a.t <= a.im + 0.1;   // 내 오른쪽 옆으로 빠져나가면 벨 때만
   }
+
+  /* 공격 번호 — 시합마다 1부터 셈 (온라인은 두 기기가 같은 번호를 써야 함). 시합 밖에서 보여 주기만 하는 선수는 전체 번호 */
+  nextAttackId() { return this.seq ? ++this.seq.n : ++ATTACK_SEQ; }
 
   /* 칼끝 궤적 — 허리는 비스듬히 베고 지나간 자리가 잘 보이도록 더 넓고 오래 남김 */
   updateTrail(dt) {

@@ -114,24 +114,39 @@ const MANUAL_PAGES = [
       ['시상식', '우승하면 시상식 — 개인전은 상장·트로피·메달을 받고, 단체전은 주장이 팀을 대표해 받으며 메달은 셋 모두 겁니다. 끝으로 기념사진을 찍습니다.'],
     ],
   },
+  {
+    tab: '온라인',
+    rows: [
+      ['방 만들기', ['첫 화면에서 온라인 대전(3) → 방 만들기를 누르면 4자리 방 코드가 나옵니다. 친구에게 코드를 알려 주거나 링크를 보내세요. 방을 만든 사람이 백(왼쪽), 들어온 사람이 청(오른쪽)입니다.',
+        '첫 화면에서 온라인 대전 → 방 만들기를 누르면 4자리 방 코드가 나옵니다. 친구에게 코드를 알려 주거나 링크 보내기로 보내세요. 방을 만든 사람이 백(왼쪽), 들어온 사람이 청(오른쪽)입니다.']],
+      ['들어가기', '코드로 들어가기에 친구의 방 코드를 넣거나, 친구가 보낸 링크를 열면 됩니다. 휴대폰과 컴퓨터끼리, 서로 다른 인터넷끼리도 겨룰 수 있습니다.'],
+      ['준비', '이어지면 서로의 이름·도장·자세가 보입니다. 자세를 고르고 둘 다 준비 완료를 누르면 시작합니다.'],
+      ['시합', () => `규칙과 조작은 개인전과 같고 시합은 ${Math.round(CONFIG.MATCH_TIME / 60)}분입니다. 례·발도와 끝 인사는 두 사람이 모두 누르면 건너뜁니다. 내 키는 아주 조금(0.05~0.2초) 늦게 반영됩니다 — 두 화면을 똑같이 맞추기 위해서입니다.`],
+      ['멈춤 없음', ['온라인은 멈추지 않습니다. Esc 메뉴에서 기권하거나 소리를 끌 수 있고, 다른 창으로 가면 상대가 기다립니다. 상대가 오래 응답이 없으면 나갈 수 있습니다.',
+        '온라인은 멈추지 않습니다. 일시정지 버튼 메뉴에서 기권하거나 소리를 끌 수 있고, 다른 앱으로 가면 상대가 기다립니다. 상대가 오래 응답이 없으면 나갈 수 있습니다.']],
+      ['끝나고', '한 판 더를 누르면 다시 준비 화면으로, 나가기를 누르면 처음으로 갑니다. 이기고 진 횟수는 이 기기에 온라인 전적으로 남습니다.'],
+      ['연결', '서버 없이 두 기기를 바로 잇습니다. 회사·학교처럼 막아 둔 인터넷에서는 이어지지 않을 수 있으니 그럴 땐 휴대폰 데이터로 해 보세요. 두 사람의 게임 버전이 같아야 하므로, 안 되면 둘 다 새로고침하세요.'],
+    ],
+  },
 ];
 
 const Manual = {
   on: false,
   page: 0,
-  saved: null,     // 첫 화면의 이름·도장 입력칸 자리 — 설명서를 여는 동안 숨겼다가 되돌림
+  saved: null,     // 입력칸 자리 { scene, rects } — 설명서를 여는 동안 숨겼다가 되돌림
   cache: new Map(),
   open() {
     this.on = true;
     this.saved = null;
-    if (Game.scene === TitleScene) {
-      this.saved = TEXT_BOXES.map((b) => b.rect);
+    // 이름·도장·방 코드 입력칸은 그림 위에 떠 있어 설명서를 가림 — 여는 동안 숨겼다가 닫으면 되돌림
+    if (TEXT_BOXES.some((b) => b.rect)) {
+      this.saved = { scene: Game.scene, rects: TEXT_BOXES.map((b) => b.rect) };
       for (const b of TEXT_BOXES) b.hide();
     }
   },
   close() {
     this.on = false;
-    if (this.saved && Game.scene === TitleScene) TEXT_BOXES.forEach((b, i) => { if (this.saved[i]) b.show(this.saved[i]); });
+    if (this.saved && Game.scene === this.saved.scene) TEXT_BOXES.forEach((b, i) => { if (this.saved.rects[i]) b.show(this.saved.rects[i]); });
     this.saved = null;
   },
   go(i) { this.page = (i + MANUAL_PAGES.length) % MANUAL_PAGES.length; },
@@ -145,7 +160,7 @@ const Manual = {
   buttons() {
     const n = MANUAL_PAGES.length, gap = 8, w = Math.min(180, Math.floor((1180 - (n - 1) * gap) / n)), x0 = CONFIG.W / 2 - (n * w + (n - 1) * gap) / 2;   // 쪽이 늘면 탭을 좁힘
     return {
-      tabs: MANUAL_PAGES.map((p, i) => ({ id: i, x: x0 + i * (w + gap), y: 98, w, h: 46, label: p.tab, size: Touch.on ? 22 : 20 })),
+      tabs: MANUAL_PAGES.map((p, i) => ({ id: i, x: x0 + i * (w + gap), y: 98, w, h: 46, label: p.tab, size: w < 160 ? (Touch.on ? 20 : 19) : (Touch.on ? 22 : 20) })),
       close: { id: 'close', x: 1098, y: 34, w: 122, h: 48, label: '닫기', size: 22 },
     };
   },

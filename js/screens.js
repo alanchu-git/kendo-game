@@ -118,6 +118,7 @@ class TextBox {
       e.stopPropagation();
       if (e.key === 'Enter' && !e.isComposing) {
         e.preventDefault();
+        if (this.onEnter) { this.el.blur(); this.onEnter(); return; }
         // 휴대폰은 다음 칸으로 넘어가거나 자판만 닫음 (자세를 고르기 전에 시작되지 않게), 컴퓨터는 바로 시작
         const next = Touch.on && this.next ? this.next() : null;
         if (next && next.el) { next.el.focus(); return; }
@@ -253,7 +254,8 @@ function drawCornerInfo(ctx, snd, right) {
   else brushText(ctx, Sound.muted ? 'M — 소리 꺼짐' : 'M — 소리 켜짐', 24, 32, 16, { align: 'left', weight: 'normal', color: '#5a4630' });
 }
 
-// ── 종목 고르기 — 개인전 / 단체전 (주소에 ?mode=solo 나 ?mode=team 이 있으면 바로 넘어감) ──
+// ── 종목 고르기 — 개인전 / 단체전 / 온라인 대전 (주소에 ?mode=solo 나 ?mode=team 이 있으면 바로 넘어감) ──
+const MODE_IDS = ['solo', 'team', 'online'];
 const ModeScene = {
   enter() {
     Sound.play('title');
@@ -264,15 +266,25 @@ const ModeScene = {
     this.cam = fixedCamera(0, 118, 690);
     this.sel = Game.mode === 'team' ? 1 : 0;
     this.buttons = [
-      { id: 'solo', x: 318, y: 392, w: 300, h: 176, label: '개인전' },
-      { id: 'team', x: 662, y: 392, w: 300, h: 176, label: '단체전' },
+      { id: 'solo', x: 214, y: 392, w: 272, h: 176, label: '개인전' },
+      { id: 'team', x: 504, y: 392, w: 272, h: 176, label: '단체전' },
+      { id: 'online', x: 794, y: 392, w: 272, h: 176, label: '온라인 대전' },
       { id: 'manual', x: 530, y: 630, w: 220, h: 44, label: '조작키 보기' },
       { id: 'sound', x: 14, y: 12, w: 150, h: 40, label: '' },
     ];
     const want = URL_PARAMS.get('mode');
-    if (!ModeScene.paramUsed && (want === 'solo' || want === 'team')) { ModeScene.paramUsed = true; this.choose(want); }
+    if (!ModeScene.paramUsed && (want === 'solo' || want === 'team')) { ModeScene.paramUsed = true; this.choose(want); return; }
+    // 친구가 보낸 방 링크(?room=코드)로 들어오면 바로 온라인 대전 — 이름·자세를 고르고 '들어가기'
+    const room = URL_PARAMS.get('room');
+    if (room && !ModeScene.roomUsed) { ModeScene.roomUsed = true; Game.go(OnlineScene, { join: room }); }
   },
   choose(mode) {
+    if (mode === 'online') {   // 온라인은 종목 기록(Game.mode)을 바꾸지 않음
+      Sound.unlock();
+      Sound.fx.ka(undefined, 0.7);
+      Game.go(OnlineScene);
+      return;
+    }
     Game.mode = mode;
     store.set('mode', mode);
     Sound.unlock();
@@ -285,10 +297,11 @@ const ModeScene = {
     this.fR.update(dt, this.fL, null);
     if (Input.wasPressed('Digit1')) { this.choose('solo'); return; }
     if (Input.wasPressed('Digit2')) { this.choose('team'); return; }
-    if (Input.wasPressed('ArrowLeft') || Input.wasPressed('KeyA')) this.sel = 0;
-    if (Input.wasPressed('ArrowRight') || Input.wasPressed('KeyD')) this.sel = 1;
+    if (Input.wasPressed('Digit3')) { this.choose('online'); return; }
+    if (Input.wasPressed('ArrowLeft') || Input.wasPressed('KeyA')) this.sel = Math.max(0, this.sel - 1);
+    if (Input.wasPressed('ArrowRight') || Input.wasPressed('KeyD')) this.sel = Math.min(2, this.sel + 1);
     if (Input.wasPressed('KeyH')) { Manual.open(); return; }
-    if (confirmPressed() && this.t > 0.15) { this.choose(this.sel ? 'team' : 'solo'); return; }
+    if (confirmPressed() && this.t > 0.15) { this.choose(MODE_IDS[this.sel]); return; }
     if (Game.auto && this.t > 0.6) this.choose(Game.mode);
   },
   click(x, y) {
@@ -300,7 +313,7 @@ const ModeScene = {
     }
   },
   drawCard(ctx, b, mode, hover) {
-    const on = this.sel === (mode === 'team' ? 1 : 0) || hover;
+    const on = this.sel === MODE_IDS.indexOf(mode) || hover;
     ctx.save();
     ctx.fillStyle = on ? 'rgba(179,38,30,0.1)' : 'rgba(255,255,255,0.32)';
     roundRect(ctx, b.x, b.y, b.w, b.h, 12);
@@ -311,12 +324,12 @@ const ModeScene = {
     ctx.restore();
     const cx = b.x + b.w / 2, touch = Touch.on;
     brushText(ctx, b.label, cx, b.y + 46, 46, { color: on ? COLORS.red : COLORS.ink });
-    const lines = mode === 'team'
-      ? ['3인 단체전 — 선봉 · 중견 · 주장', `16팀 · ${TEAM_ROUND_NAMES[0]}부터 결승까지`]
-      : ['1대1 개인전 토너먼트', `32명 · ${ROUND_NAMES[0]}부터 결승까지`];
+    const lines = mode === 'online' ? ['친구와 방 코드로 1대1', '휴대폰 · 컴퓨터 어디서나']
+      : mode === 'team' ? ['3인 단체전 — 선봉·중견·주장', `16팀 · ${TEAM_ROUND_NAMES[0]}부터 결승까지`]
+        : ['1대1 개인전 토너먼트', `32명 · ${ROUND_NAMES[0]}부터 결승까지`];
     lines.forEach((l, i) => brushText(ctx, l, cx, b.y + 96 + i * 26, touch ? 19 : 17, { weight: 'normal', color: '#3a2a1c' }));
-    brushText(ctx, `최고 기록 — ${Game.bestText(mode)}`, cx, b.y + 152, touch ? 17 : 15, { weight: 'normal', color: '#7a5a3a' });
-    if (!touch) brushText(ctx, mode === 'team' ? '2' : '1', b.x + 22, b.y + 24, 18, { color: '#9a8466', weight: 'normal' });
+    brushText(ctx, mode === 'online' ? `전적 — ${NetRecord.text()}` : `최고 기록 — ${Game.bestText(mode)}`, cx, b.y + 152, touch ? 17 : 15, { weight: 'normal', color: '#7a5a3a' });
+    if (!touch) brushText(ctx, String(MODE_IDS.indexOf(mode) + 1), b.x + 22, b.y + 24, 18, { color: '#9a8466', weight: 'normal' });
   },
   draw(ctx) {
     drawPaperBG(ctx);
@@ -327,7 +340,7 @@ const ModeScene = {
     drawFighter(ctx, this.cam, this.fR);
     for (const b of this.buttons) {
       const hover = hitBtn(b, Game.mouse.x, Game.mouse.y);
-      if (b.id === 'solo' || b.id === 'team') this.drawCard(ctx, b, b.id, hover);
+      if (MODE_IDS.includes(b.id)) this.drawCard(ctx, b, b.id, hover);
       else if (b.id === 'manual') drawButton(ctx, Object.assign({ size: 21 }, b, { label: Touch.on ? b.label : '조작키 보기 (H)' }), hover);
     }
     if (!Touch.on) brushText(ctx, '← → 고르기 · Enter 들어가기', 640, 600, 15, { weight: 'normal', color: '#7a6448' });

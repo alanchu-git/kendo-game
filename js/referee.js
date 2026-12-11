@@ -168,12 +168,12 @@ class Referees {
   /* 유효 격자 — n명이 득점한 쪽 깃발을 사선 위로, 나머지는 무효 표시 */
   raise(side, n, chiefOnly = false) {
     if (chiefOnly) { this.chief.raise(side); return; }
-    const order = shuffle(this.list.slice());
+    const order = shuffle(this.list.slice(), this.rng || Math.random);   // 온라인은 두 화면에서 같은 심판이 들게 시합의 난수
     order.forEach((r, i) => { if (i < n) r.raise(side); else r.waveFlags(0.9); });
   }
   /* 한 명만 인정 — 잠깐 들었다 내림 (득점 아님) */
   one(side) {
-    const r = pick(this.list);
+    const R = this.rng || Math.random, r = this.list[Math.floor(R() * this.list.length)];
     r.raise(side, 0.9);
   }
   stop() { this.chief.set(ARM.up, ARM.up); for (const r of this.sides) r.idle(); }

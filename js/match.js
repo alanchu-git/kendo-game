@@ -20,9 +20,11 @@ class Match {
     this.left.facing = 1;
     this.right.facing = -1;
     this.fighters = [this.left, this.right];
+    this.left.seq = this.right.seq = { n: 0 };   // 공격 번호를 시합마다 1부터 (fighter.nextAttackId)
     this.player = this.fighters.find((f) => f.isPlayer) || null;
     this.ai = new Map();
     for (const [f, spec] of [[this.left, o.left], [this.right, o.right]]) {
+      if (o.net) continue;   // 온라인 — 두 선수 모두 사람. 입력은 online.js가 칸마다 넣어 줌 (f.netIn)
       if (!f.isPlayer || o.auto) this.ai.set(f, new AIController(f, spec.level == null ? 2 : spec.level, spec.style));
     }
     this.cam = new Camera();
@@ -57,6 +59,14 @@ class Match {
     this.tsubaOn = false;    // 코등이 싸움 중
     this.bindT = 0;          // 헤어져 시계 — 코등이 싸움이 시작된 뒤 붙어 있던 시간
     this.tsubaHint = false;
+    // 판정의 흔들림·심판 깃발 고르기에 쓰는 난수 — 온라인은 두 기기가 같은 씨앗으로 같은 값을 뽑음
+    this.rng = o.rng || Math.random;
+    if (o.net) {
+      this.refs.rng = this.rng;
+      this.netSkip = false;
+      Object.assign(this.left, { breath: 1.3, ribbon: 2.2 });    // 숨 쉬는 모양도 두 화면이 같게
+      Object.assign(this.right, { breath: 4.1, ribbon: 0.7 });
+    }
     this.startIntro();
   }
 
@@ -222,7 +232,7 @@ class Match {
     const perfect = blocked && key === 'guard' && def.guard.t <= CONFIG.GUARD.perfect && def.guard.canPerfect !== false; // 튕겨내기
     let q = 0;
     if (contact === 'hit' || contact === 'graze' || contact === 'jam') q = ds * al * open * (A.power || 1);   // 한 손 타격은 조금 약함
-    q = behind ? 0 : clamp(q + (Math.random() - 0.5) * 0.06, 0, 1);   // 심판마다 조금씩 다른 눈
+    q = behind ? 0 : clamp(q + (this.rng() - 0.5) * 0.06, 0, 1);   // 심판마다 조금씩 다른 눈
     const F = CONFIG.FLAG;
     const scored = contact === 'hit' || contact === 'graze';
     const flags = scored ? (q >= F.three ? 3 : q >= F.two ? 2 : q >= F.one ? 1 : 0) : 0;
@@ -495,6 +505,14 @@ class Match {
     this.end();
   }
 
+  /* 온라인 기권 — 기권한 선수 f가 짐. 두 기기가 같은 칸에서 부름 */
+  netForfeit(f) {
+    if (this.done) return;
+    this.winner = this.other(f);
+    this.forfeited = true;
+    this.end();
+  }
+
   summary() {
     const p = this.player || this.left, o = this.other(p);
     return {
@@ -515,10 +533,11 @@ class Match {
     if (this.paused) return;
     this.forfeitArmed = false;   // 누르는 기권(터치·마우스)은 일시정지 화면에서 두 번 눌러야 함
     this.time += dt;
-    const skip = Input.any('Enter', 'Space', 'KeyJ', 'KeyK', 'KeyL') || this.tapped;
+    // 례·발도와 끝난 뒤 인사 건너뛰기 — 온라인은 두 사람이 모두 눌렀을 때 (online.js가 netSkip을 켬)
+    const skip = this.o.net ? this.netSkip : Input.any('Enter', 'Space', 'KeyJ', 'KeyK', 'KeyL') || this.tapped;
     this.tapped = false;
     if (skip && this.phase === 'intro' && this.time > 0.3) {
-      for (const k of ['Enter', 'Space', 'KeyJ', 'KeyK', 'KeyL']) Input.consume(k);
+      if (!this.o.net) for (const k of ['Enter', 'Space', 'KeyJ', 'KeyK', 'KeyL']) Input.consume(k);
       this.skipIntro();
     } else if (skip && this.phase === 'end' && this.time - this.endAt > 1.2) {
       this.end();
@@ -533,7 +552,8 @@ class Match {
     this.gtime += sdt;
 
     const fight = this.phase === 'fight';
-    if (this.player && !this.ai.has(this.player)) {
+    if (this.o.net) this.netInputs(fight, sdt);
+    else if (this.player && !this.ai.has(this.player)) {
       const pin = Input.player();
       if (sdt === 0) {
         for (const k of ['kote', 'men', 'do', 'tsuki']) if (pin[k]) this.held[k] = true;
@@ -570,6 +590,21 @@ class Match {
     this.refs.follow(this, false);
     this.refs.update(dt);
     this.updateFx(dt);
+  }
+
+  /* 온라인 — 두 선수의 이번 칸 입력(f.netIn). 멈칫하는 동안(hitstop) 누른 치기는 모아 두었다가 다음 칸에 씀 (플레이어와 같게) */
+  netInputs(fight, sdt) {
+    for (const f of this.fighters) {
+      const pin = f.netIn || emptyInput(), held = f.netHeld || (f.netHeld = {});
+      if (sdt === 0) {
+        for (const k of ['kote', 'men', 'do', 'tsuki']) if (pin[k]) held[k] = true;
+        f.input = emptyInput();
+      } else {
+        for (const k of ['kote', 'men', 'do', 'tsuki']) { pin[k] = pin[k] || held[k]; held[k] = false; }
+        f.input = fight ? pin : emptyInput();
+      }
+      f.netIn = null;
+    }
   }
 
   /* 몸끼리 겹치지 않게 — 옆으로 비켜서 있을수록 덜 부딪히고, 충분히 비켜서 있으면 서로 옆을 지나감(빠져나가기) */

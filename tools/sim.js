@@ -6,6 +6,7 @@
  *   node tools/sim.js skills 8    중단 대 중단·상단·이도류, 실력별로 시합 8번씩: 찌름·손목머리를 얼마나 쓰고 맞히는지
  *   node tools/sim.js guard 6     플레이어가 가만히 / Space로 막기만 / 막고 받아치기 / 막고 받아허리 / 받아허리 할 때 NPC가 어떻게 뚫는지
  *   node tools/sim.js stances 10  같은 실력 NPC끼리 자세(중단·상단·이도류)만 바꿔 시합 10번씩: 자세 사이 균형
+ *   node tools/sim.js online 20 4 3 온라인 맞춰 가기 — 두 기기를 4칸 늦고 3칸 흔들리는 가짜 연결로 이어 20시합: 칸마다 같은지, 기다린 칸, 어긋남 알아채기
  *   node tools/sim.js activity 30 단체전 NPC끼리 시합(3분) 회전마다 30번씩: 1분에 몇 번 치는지, 안 치고 겨누기만 한 가장 긴 시간, 비김, 대표전(세 시합씩 묶어)
  */
 const fs = require('fs'), vm = require('vm'), path = require('path');
@@ -30,7 +31,7 @@ const fakeCtx = new Proxy({}, {
 global.fakeCtx = fakeCtx;
 global.document = { getElementById: () => null, createElement: () => ({ getContext: () => fakeCtx, width: 0, height: 0 }), addEventListener() {} };
 
-const files = ['config', 'util', 'input', 'touch', 'audio', 'camera', 'stage', 'fighter', 'fighter-draw', 'referee', 'ai', 'match', 'tournament', 'screens', 'team', 'ceremony', 'manual'];
+const files = ['config', 'util', 'input', 'touch', 'audio', 'camera', 'stage', 'fighter', 'fighter-draw', 'referee', 'ai', 'match', 'tournament', 'screens', 'team', 'ceremony', 'manual', 'online'];
 for (const f of files) vm.runInThisContext(fs.readFileSync(path.join(root, 'js', f + '.js'), 'utf8'), { filename: f + '.js' });
 
 vm.runInThisContext(`
@@ -218,6 +219,151 @@ if (mode === 'matches') {
   `);
   const rounds = vm.runInThisContext('TEAM_ROUND_SKILL.length');
   for (let r = 0; r < rounds; r++) for (const calm of [true, false]) vm.runInThisContext(`activity(${r}, ${N}, ${calm})`);
+} else if (mode === 'online') {
+  // 온라인 맞춰 가기 — 두 기기(시합 둘)를 늦고 흔들리는 가짜 연결로 잇고, 간단한 봇이 각자 키를 누름.
+  // B 기기는 Math.random과 정확하지 않은 Math 함수(sin·log2 …)를 일부러 끝자리만 틀리게 해서
+  // 시합 계산이 그런 데 기대지 않는지 봄. 칸마다 두 기기의 상태 해시가 같아야 함
+  const lat = parseFloat(process.argv[4] || '4'), jit = parseFloat(process.argv[5] || '3');
+  vm.runInThisContext(`
+    const N = ${N}, lat = ${lat}, jit = ${jit};
+    const T = seeded(77);
+    // DetMath가 원래 함수와 얼마나 가까운지
+    const err = {};
+    for (let i = 0; i < 20000; i++) {
+      const x = (T() - 0.5) * 20, y = (T() - 0.5) * 20, p = T() * 3, u = T() * 2 - 1;
+      const cases = { sin: [x], cos: [x], tan: [x * 0.07], atan: [x], atan2: [y, x], asin: [u], acos: [u], exp: [x], log: [p * 50], pow: [p, x * 0.5], hypot: [x, y] };
+      for (const k in cases) {
+        const a = DetMath[k](...cases[k]), b = Math[k](...cases[k]);
+        const e = Math.abs(a - b) / Math.max(1e-300, Math.abs(b), 1e-3);
+        err[k] = Math.max(err[k] || 0, e);
+      }
+    }
+    console.log('DetMath 최대 오차', Object.entries(err).map(([k, v]) => k + ' ' + v.toExponential(1)).join(' · '));
+
+    const NATIVE = {};
+    for (const k of Object.getOwnPropertyNames(Math)) if (typeof Math[k] === 'function') NATIVE[k] = Math[k];
+    const EXACT = ['sqrt', 'floor', 'ceil', 'round', 'abs', 'min', 'max', 'sign', 'trunc', 'fround', 'imul', 'clz32'];
+    const otherRand = seeded(999);
+    function skew() {
+      for (const k in NATIVE) {
+        if (EXACT.includes(k)) continue;
+        if (k === 'random') { Math.random = otherRand; continue; }
+        const f = NATIVE[k];
+        Math[k] = function () { return f.apply(Math, arguments) * (1 + 3e-16); };
+      }
+    }
+    function unskew() { for (const k in NATIVE) Math[k] = NATIVE[k]; }
+
+    function bot(me, opp, st) {
+      const inp = emptyInput();
+      st.t -= 1 / 60;
+      if (st.t <= 0) {
+        const r = T();
+        st.plan = r < 0.45 ? 'press' : r < 0.6 ? 'back' : r < 0.75 ? 'guard' : r < 0.85 ? 'side' : 'wait';
+        st.t = 0.2 + T() * 0.9;
+      }
+      const dir = opp.x > me.x ? 1 : -1, d = Math.abs(opp.x - me.x);
+      if (st.plan === 'press') { if (d > 1.6) inp[dir > 0 ? 'right' : 'left'] = true; }
+      else if (st.plan === 'back') inp[dir > 0 ? 'left' : 'right'] = true;
+      else if (st.plan === 'guard') inp.guard = true;
+      else if (st.plan === 'side') inp[T() < 0.5 ? 'up' : 'down'] = true;
+      if (d < 3.2 && T() < 0.06) {
+        const r = T();
+        if (r < 0.3) inp.men = true; else if (r < 0.5) inp.kote = true; else if (r < 0.7) inp.do = true; else if (r < 0.8) inp.tsuki = true;
+        else { inp.kote = true; st.km = 5; }
+      }
+      if (st.km > 0 && --st.km === 0) inp.men = true;
+      return inp;
+    }
+
+    let wire, lastAt;
+    function client(k, side, D, sl, sr, seed) {
+      const c = { side, result: null, hashes: [], stalls: 0, ticks: 0, bot: { t: 0, plan: 'wait', km: 0 }, skipAt: 0.5 + T() * 6, quitAt: -1, quitSent: false };
+      c.match = new Match({
+        net: true, rng: netRng(seed), label: '시험',
+        left: { name: 'A', color: 'white', isPlayer: side === 'L', look: LOOKS.player, aff: 'a', stance: sl },
+        right: { name: 'B', color: 'blue', isPlayer: side === 'R', look: LOOKS.options[1], aff: 'b', stance: sr },
+        onEnd: (r) => { c.result = r; },
+      });
+      c.me = side === 'L' ? c.match.left : c.match.right;
+      c.ls = new Lockstep({ match: c.match, side, delay: D, g: 1, send: (m) => {
+        const at = Math.max(lastAt[side], now + lat + jit * T());
+        lastAt[side] = at;
+        wire[side].push({ at, m });
+      } });
+      return c;
+    }
+
+    let now = 0;
+    function run(k, broken) {
+      const stances = Object.keys(STANCES), sl = stances[k % 3], sr = stances[Math.floor(k / 3) % 3];
+      const D = clamp(Math.ceil(lat + jit / 2) + 2, 3, 12);   // 실제처럼 — 한쪽 가는 시간(칸) + 2
+      wire = { L: [], R: [] };
+      lastAt = { L: 0, R: 0 };
+      now = 0;
+      const A = client(k, 'L', D, sl, sr, 1000 + k), B = client(k, 'R', D, sl, sr, broken ? 5000 + k : 1000 + k);
+      if (k % 5 === 4) B.quitAt = 20 + T() * 60;
+      let hiccup = 0, injected = false;
+      A.ls.lag = B.ls.lag = Math.round(lat + jit / 2);
+      while ((!A.result || !B.result) && now < 60 * 60 * 15 && A.ls.desync < 0 && B.ls.desync < 0) {
+        now++;
+        for (const [from, to] of [['L', B], ['R', A]]) {
+          const q = wire[from];
+          while (q.length && q[0].at <= now) to.ls.receive(q.shift().m);
+        }
+        // 어긋남 알아채기 시험 — B만 A의 키 한 칸을 다르게 받은 것처럼 (앞으로 + 머리)
+        if (broken && !injected && B.match.phase === 'fight' && B.match.gtime > 2 && B.ls.inp.L.has(B.ls.frame)) {
+          B.ls.inp.L.set(B.ls.frame, B.ls.inp.L.get(B.ls.frame) | 2 | 32);
+          injected = B.ls.frame;
+        }
+        for (const c of [A, B]) {
+          if (c.result) continue;
+          if (c === B && now < lat) continue;
+          if (c === B && hiccup > 0) { hiccup--; continue; }
+          if (c === B && T() < 0.002) hiccup = 10 + Math.floor(T() * 50);
+          const m = c.match, opp = m.other(c.me);
+          let bits = m.phase === 'fight' ? packInput(bot(c.me, opp, c.bot)) : 0;
+          const t = c.ls.frame / 60;
+          if ((m.phase === 'intro' || m.phase === 'end') && t > c.skipAt && T() < 0.05) bits |= NET_SKIP;
+          if (c.quitAt > 0 && t > c.quitAt && !c.quitSent) { bits |= NET_QUIT; c.quitSent = true; }
+          if (c === B) skew();
+          c.ls.sample(bits);
+          const stepped = c.ls.tick();
+          if (c === B) unskew();
+          c.ticks++;
+          if (stepped) c.hashes.push(c.ls.hash()); else c.stalls++;
+        }
+      }
+      const n = Math.min(A.hashes.length, B.hashes.length);
+      let diff = -1;
+      for (let i = 0; i < n; i++) if (A.hashes[i] !== B.hashes[i]) { diff = i; break; }
+      const same = diff < 0 && A.result && B.result && A.result.leftPoints.join() === B.result.leftPoints.join()
+        && A.result.rightPoints.join() === B.result.rightPoints.join() && A.result.forfeited === B.result.forfeited
+        && A.result.playerWon !== B.result.playerWon;
+      return { A, B, D, diff, same, frames: A.ls.frame, injected };
+    }
+
+    let ok = 0, frames = 0, stallA = 0, stallB = 0, ticksA = 0, ticksB = 0, ff = 0, pts = {}, enc = 0, wins = { L: 0, R: 0 }, waits = 0, rests = 0, Ds = {};
+    const bad = [];
+    for (let k = 0; k < N; k++) {
+      const r = run(k, false);
+      if (r.same && r.A.ls.desync < 0 && r.B.ls.desync < 0) ok++; else bad.push(k + ':' + r.diff + (r.A.ls.desync >= 0 ? ' 해시어긋남@' + r.A.ls.desync : ''));
+      frames += r.frames; stallA += r.A.stalls; stallB += r.B.stalls; ticksA += r.A.ticks; ticksB += r.B.ticks;
+      waits += r.A.ls.waits + r.B.ls.waits; rests += r.A.ls.rests + r.B.ls.rests; Ds[r.D] = (Ds[r.D] || 0) + 1;
+      if (r.A.result) {
+        if (r.A.result.forfeited) ff++;
+        if (r.A.result.encho) enc++;
+        wins[r.A.result.playerWon ? 'L' : 'R']++;
+        for (const p of r.A.result.leftPoints.concat(r.A.result.rightPoints)) pts[p] = (pts[p] || 0) + 1;
+      }
+    }
+    console.log('시합', N, '· 두 기기 결과·칸마다 해시 같음', ok + '/' + N, bad.length ? '어긋남 ' + bad.join(', ') : '');
+    console.log('평균 시합 길이', (frames / N / 60).toFixed(1) + '초', '· 멈춘 칸 A', (100 * stallA / ticksA).toFixed(1) + '%', 'B', (100 * stallB / ticksB).toFixed(1) + '%',
+      '(상대 키 기다림', waits, '· 맞추려 쉼', rests + ')', '· 지연', lat, '칸 + 흔들림 0~' + jit, '칸 · D', JSON.stringify(Ds));
+    console.log('승 L', wins.L, 'R', wins.R, '· 기권', ff, '· 연장', enc, '· 득점', JSON.stringify(pts));
+    const br = run(1, true);
+    console.log('B만 키 한 칸을 다르게 받게 — 어긋남을 알아채는지:', br.A.ls.desync >= 0 || br.B.ls.desync >= 0 ? '알아챔 (' + Math.max(br.A.ls.desync, br.B.ls.desync) + '칸 해시)' : '못 알아챔', '· 바꾼 칸', br.injected, '· 상태가 처음 다른 칸', br.diff);
+  `);
 } else if (mode === 'flow' || mode === 'teamflow') {
   // 전체 화면 흐름을 자동으로 — 개인전: 종목 → 준비 → 대진표 → 소개 → 시합 → 결과 … / 단체전: 대진표 → 팀 표 → 정렬·파이팅 → 시합들 → 정렬 → 결과 …
   vm.runInThisContext(`

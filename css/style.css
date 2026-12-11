@@ -61,6 +61,13 @@ body {
   color: rgba(26, 20, 16, 0.4);
   font-weight: normal;
 }
+#code-input {
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+}
+#code-input::placeholder {
+  letter-spacing: 0;
+}
 
 noscript {
   font-size: 20px;
