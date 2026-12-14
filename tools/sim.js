@@ -7,6 +7,7 @@
  *   node tools/sim.js guard 6     플레이어가 가만히 / Space로 막기만 / 막고 받아치기 / 막고 받아허리 / 받아허리 할 때 NPC가 어떻게 뚫는지
  *   node tools/sim.js stances 10  같은 실력 NPC끼리 자세(중단·상단·이도류)만 바꿔 시합 10번씩: 자세 사이 균형
  *   node tools/sim.js online 20 4 3 온라인 맞춰 가기 — 두 기기를 4칸 늦고 3칸 흔들리는 가짜 연결로 이어 20시합: 칸마다 같은지, 기다린 칸, 어긋남 알아채기
+ *   node tools/sim.js relay 6       중계 서버를 거친 온라인 — 내 컴퓨터 중계를 띄워 진짜 연결로 6시합, 중간에 끊김·답 멈춤을 일으켜도 같은지 + 방 규칙
  *   node tools/sim.js activity 30 단체전 NPC끼리 시합(3분) 회전마다 30번씩: 1분에 몇 번 치는지, 안 치고 겨누기만 한 가장 긴 시간, 비김, 대표전(세 시합씩 묶어)
  */
 const fs = require('fs'), vm = require('vm'), path = require('path');
@@ -301,7 +302,7 @@ if (mode === 'matches') {
       wire = { L: [], R: [] };
       lastAt = { L: 0, R: 0 };
       now = 0;
-      const A = client(k, 'L', D, sl, sr, 1000 + k), B = client(k, 'R', D, sl, sr, broken ? 5000 + k : 1000 + k);
+      const A = client(k, 'L', D, sl, sr, 1000 + k), B = client(k, 'R', D, sl, sr, 1000 + k);   // 어긋남 시험도 씨앗은 같게 — 키 한 칸만 다르게
       if (k % 5 === 4) B.quitAt = 20 + T() * 60;
       let hiccup = 0, injected = false;
       A.ls.lag = B.ls.lag = Math.round(lat + jit / 2);
@@ -363,7 +364,469 @@ if (mode === 'matches') {
     console.log('승 L', wins.L, 'R', wins.R, '· 기권', ff, '· 연장', enc, '· 득점', JSON.stringify(pts));
     const br = run(1, true);
     console.log('B만 키 한 칸을 다르게 받게 — 어긋남을 알아채는지:', br.A.ls.desync >= 0 || br.B.ls.desync >= 0 ? '알아챔 (' + Math.max(br.A.ls.desync, br.B.ls.desync) + '칸 해시)' : '못 알아챔', '· 바꾼 칸', br.injected, '· 상태가 처음 다른 칸', br.diff);
+    const caught = br.A.ls.desync >= 0 || br.B.ls.desync >= 0;
+    // 이상한 키 묶음(빈 묶음·9칸 넘음·엉뚱한 칸 번호·숫자 아닌 칸)은 받은 칸(속도 조절)을 앞당기지도, 표에 넣지도 않음
+    const odd = client(0, 'L', 3, 'chudan', 'chudan', 7).ls, before = odd.lastRemote, size0 = odd.inp.R.size;
+    for (const msg of [{ b: [] }, { b: new Array(9).fill(0) }, { f: 1e9 }, { f: -500 }, { f: '40' }, { f: 2.5 },
+      { b: [1, { toString: 1, valueOf: 1 }] }, { b: [1, 'x'] }, { b: [4096] }, { b: [-1] }, { b: [1.5] }])
+      odd.receive(Object.assign({ t: 'in', g: 1, f: 40, b: [0] }, msg));
+    const oddOk = odd.lastRemote === before && odd.inp.R.size === size0;
+    odd.receive({ t: 'in', g: 1, f: 4, b: [1, 2] });                     // 바른 묶음은 그대로 받음
+    const goodOk = odd.lastRemote === 4 && odd.inp.R.get(3) === 1 && odd.inp.R.get(4) === 2;
+    console.log('이상한 키 묶음 거르기:', oddOk && goodOk ? '좋음' : '실패 (' + JSON.stringify({ lastRemote: odd.lastRemote, size: odd.inp.R.size, goodOk }) + ')');
+    if (ok !== N || !caught || !oddOk || !goodOk) { console.log('실패 — ' + (ok !== N ? '두 기기가 어긋난 시합이 있음' : !caught ? '어긋남을 못 알아챔' : '이상한 키 묶음을 걸러 내지 못함')); process.exitCode = 1; }
   `);
+} else if (mode === 'relay') {
+  // 중계 서버를 거친 온라인 — 내 컴퓨터 중계(tools/relay-dev.js)를 띄우고, 게임의 RelayLink 두 개를 진짜 WebSocket으로 이어 시합 N번.
+  // 시합마다 한 번씩 연결을 갑자기 끊거나(인터넷이 끊긴 것처럼) 서버 답을 멈춰(끊김 알림 없이 연결이 죽은 것처럼) 다시 붙게 하고,
+  // 그래도 두 기기가 칸마다 같은지 봄. 없는 방·찬 방·이미 쓰는 코드·방장 자리 비움(기다렸다 이어짐)·나감 알림도 확인
+  const http = require('http');
+  const server = http.createServer((q, s) => { if (!(global.__relay && global.__relay.handle(q, s))) { s.writeHead(404); s.end(); } });
+  require('./relay-dev').attachRelay(server, { rateMax: 1e9 }).then((relay) => {
+    global.__relay = relay;
+    server.listen(0, '127.0.0.1', () => {
+      global.__port = server.address().port;
+      vm.runInThisContext(`(async () => {
+        const N = ${N};
+        location.hostname = 'localhost'; location.host = '127.0.0.1:' + __port; location.protocol = 'http:';
+        const T = seeded(55), fails = [];
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const until = async (f, ms, what) => { const t0 = Date.now(); while (!f()) { if (Date.now() - t0 > ms) throw new Error('시간 넘김 — ' + what); await sleep(5); } };
+        const expectFail = async (p, type, what) => {
+          try { const l = await p; l.close(); fails.push(what + ': 막혀야 하는데 이어짐'); }
+          catch (e) { if (!e || e.type !== type) fails.push(what + ': ' + JSON.stringify(e) + ' (기대 ' + type + ')'); }
+        };
+        const slot = (code, role) => { const r = __relay.rooms.get(code); return r && r.slots[role]; };
+
+        // 1) 방 규칙
+        await expectFail(RelayLink.join('CCCC'), 'peer-unavailable', '없는 방');
+        let hostSide = null, guestLink = null, waited = false, waitAway = null, hostHidden = true;
+        const hostLink = await RelayLink.host('WAVE', { onJoin: (l) => { hostSide = l; } });
+        hostLink.hb = function () { if (this.connected) { this.hbAt = Date.now(); this.raw({ $: 'hb', v: hostHidden ? 0 : 1 }); } };
+        hostLink.hb();                       // 방장이 친구에게 코드를 보내러 다른 앱으로 간 것처럼
+        await sleep(100);
+        RelayLink.join('WAVE', { onWait: (a) => { waited = true; waitAway = a; } }).then((l) => { guestLink = l; }, (e) => fails.push('기다리던 참가자 실패 ' + JSON.stringify(e)));
+        await until(() => waited, 3000, '방장 자리 비움 알림');
+        if (waitAway !== true) fails.push('방장이 자리를 비운 wait의 away: ' + waitAway + ' (기대 true)');
+        await sleep(400);
+        if (guestLink || hostSide) fails.push('방장이 자리를 비웠는데 이어짐');
+        hostHidden = false;
+        hostLink.hb();
+        await until(() => guestLink && hostSide, 3000, '방장이 돌아온 뒤 이어짐');
+        await expectFail(RelayLink.join('WAVE'), 'full', '찬 방');
+        await expectFail(RelayLink.host('WAVE'), 'unavailable-id', '이미 쓰는 코드');
+        let told = false;
+        guestLink.onClose = () => { told = true; };
+        hostLink.close();
+        await until(() => told, 3000, '방장이 나간 것을 참가자가 앎');
+        // 방장이 자리를 비운 방 — 아래 시험들이 같이 씀 (hb를 바꿔 방장이 화면을 내렸다 올린 것처럼)
+        async function awayRoom(code) {
+          const r = { back: false, joined: null };
+          r.host = await RelayLink.host(code, { onJoin: (l) => { r.joined = l; } });
+          r.host.hb = function () { if (this.connected) { this.hbAt = Date.now(); this.raw({ $: 'hb', v: r.back ? 1 : 0 }); } };
+          r.host.hb();
+          await sleep(50);
+          r.comeBack = () => { r.back = true; r.host.hb(); };
+          return r;
+        }
+        function joinTry(code) {
+          const t = { waited: false, link: null, err: null };
+          const p = RelayLink.join(code, { onWait: () => { t.waited = true; } });
+          t.raw = p.link;
+          p.then((l) => { t.link = l; }, (e) => { t.err = e; });
+          return t;
+        }
+        // 이어지기 전에 창이 꺼진 참가자 자리는 새 참가자에게 넘어가고, 옛 참가자가 다시 붙으려 해도 새 자리를 지우지 않음
+        {
+          const R = await awayRoom('HALT');
+          const g1 = joinTry('HALT');
+          await until(() => g1.waited, 3000, '첫 참가자 기다림');
+          slot('HALT', 'guest').ws.kill();                 // 첫 참가자 창이 꺼짐 (0.4초 뒤 저절로 다시 붙으려 함)
+          await sleep(100);
+          const g2 = joinTry('HALT');
+          await until(() => g2.waited, 3000, '새 참가자가 자리를 받음');
+          slot('HALT', 'guest').ws.kill();                 // 새 참가자도 잠깐 끊김 — 옛 참가자가 먼저 다시 붙으려 함
+          await until(() => g1.err && slot('HALT', 'guest') && slot('HALT', 'guest').present, 3000, '옛 참가자 거절·새 참가자 다시 붙음');
+          if (g1.err.type !== 'full') fails.push('옛 참가자 다시 붙기: ' + JSON.stringify(g1.err) + ' (기대 full)');
+          if (slot('HALT', 'guest').token !== g2.raw.token) fails.push('새 참가자 자리가 지워짐');
+          R.comeBack();
+          await until(() => g2.link && R.joined, 3000, '새 참가자와 이어짐');
+          g2.link.close(); R.host.close();
+        }
+        // 방장을 기다리던 참가자가 화면만 내린 채(메신저에 잠깐 감, 연결은 살아 응답함) 있으면 같은 코드로 온 다른 사람에게 자리를 넘기지 않음
+        {
+          const R = await awayRoom('KEEP');
+          let hidden = false;
+          const g1 = joinTry('KEEP');
+          const raw0 = g1.raw.raw.bind(g1.raw);
+          g1.raw.raw = (x) => raw0(x && x.$ === 'hb' ? Object.assign({}, x, { v: hidden ? 0 : 1 }) : x);
+          await until(() => g1.waited, 3000, '첫 참가자 기다림');
+          hidden = true;
+          g1.raw.hb();
+          await until(() => slot('KEEP', 'guest') && !slot('KEEP', 'guest').visible, 3000, '첫 참가자 화면 내림');
+          const g2 = joinTry('KEEP');
+          await until(() => g2.err || g2.waited, 3000, '두 번째 사람 응답');
+          if (!g2.err || g2.err.type !== 'full') fails.push('화면만 내린 참가자 자리를 넘김 ' + JSON.stringify(g2.err) + (g2.waited ? ' (두 번째 사람이 자리를 받음)' : ''));
+          hidden = false;
+          g1.raw.hb();
+          R.comeBack();
+          await until(() => g1.link && R.joined, 3000, '화면 내렸던 참가자와 이어짐');
+          g1.link.close(); R.host.close();
+          if (g2.link) g2.link.close(); else if (g2.raw) g2.raw.close();
+        }
+        // 자리를 넘겨준 옛 참가자가 같은 표로 '새로 들어오기'(첫 인사를 못 받아 다시 시도하는 것과 같음)를 해도, 잠깐 끊긴 새 참가자 자리를 못 지움
+        {
+          const rawJoin = (token, resume) => {
+            const c = { msgs: [], closed: false };
+            c.ws = new WebSocket('ws://127.0.0.1:' + __port + '/room/LEAK?role=guest&token=' + token + '&v=1&resume=' + resume + '&r=0&h=0');
+            c.ws.onmessage = (e) => { try { c.msgs.push(JSON.parse(e.data).$); } catch (er) { /* */ } };
+            c.ws.onclose = () => { c.closed = true; };
+            return c;
+          };
+          const R = await awayRoom('LEAK');
+          const g1 = rawJoin('leakguestone1', 0);
+          await until(() => g1.msgs.includes('wait'), 3000, '옛 참가자 기다림');
+          g1.ws.close();
+          await until(() => slot('LEAK', 'guest') && !slot('LEAK', 'guest').present, 3000, '옛 참가자 자리 비움');
+          const g2 = rawJoin('leakguesttwo2', 0);
+          await until(() => g2.msgs.includes('wait'), 3000, '새 참가자가 자리를 받음');
+          g2.ws.close();                                     // 새 참가자가 잠깐 끊긴 사이에
+          await until(() => slot('LEAK', 'guest') && !slot('LEAK', 'guest').present, 3000, '새 참가자 잠깐 끊김');
+          const g1b = rawJoin('leakguestone1', 0);           // 옛 참가자가 같은 표로 다시 들어오려 함
+          await until(() => g1b.msgs.length || g1b.closed, 3000, '옛 참가자 다시 들어오기 답');
+          if (g1b.msgs[0] !== 'full') fails.push('자리를 넘겨준 옛 참가자가 다시 들어옴: ' + g1b.msgs[0]);
+          if (!slot('LEAK', 'guest') || slot('LEAK', 'guest').token !== 'leakguesttwo2') fails.push('옛 참가자가 새 참가자 자리를 지움');
+          const g2b = rawJoin('leakguesttwo2', 1);           // 새 참가자는 제자리로 다시 이어짐
+          await until(() => g2b.msgs.length || g2b.closed, 3000, '새 참가자 다시 잇기 답');
+          if (g2b.msgs[0] !== 'hi') fails.push('새 참가자가 제자리로 다시 잇지 못함: ' + g2b.msgs[0]);
+          g2b.ws.close();
+          R.host.close();
+        }
+        // 방장을 기다리다 끊긴 참가자가 다시 붙기 전에 취소해도(그사이 방장은 돌아옴), 나감 알림 연결이 방을 열지 않고 참가자 자리만 비움 — 방장은 계속 기다림
+        {
+          const R = await awayRoom('CALM');
+          const g = joinTry('CALM');
+          await until(() => g.waited, 3000, '취소 시험 기다림');
+          slot('CALM', 'guest').ws.kill();                   // 참가자 인터넷이 끊김
+          await until(() => !g.raw.connected, 3000, '취소 시험 끊김');
+          clearTimeout(g.raw.reT);                           // 아직 인터넷이 안 돌아옴 (저절로 다시 붙지 않게)
+          R.comeBack();                                      // 그사이 방장이 돌아옴
+          await until(() => slot('CALM', 'host').present, 3000, '방장 돌아옴');
+          g.raw.close();                                     // 참가자가 다시 붙기 전에 취소
+          await until(() => !slot('CALM', 'guest'), 4000, '취소한 참가자 자리 비움');
+          await sleep(200);
+          if (R.joined) fails.push('입장 취소 알림 연결이 방을 엶');
+          if (!slot('CALM', 'host')) fails.push('입장 취소로 방이 닫힘');
+          const g2 = joinTry('CALM');                        // 방장은 다음 친구와 이어짐
+          await until(() => g2.link || g2.err, 3000, '취소 뒤 다음 참가자');
+          if (!g2.link || !R.joined) fails.push('취소 뒤 다음 참가자와 이어지지 못함 ' + JSON.stringify(g2.err));
+          if (g2.link) g2.link.close();
+          R.host.close();
+        }
+        // 같은 상황인데 참가자 연결이 '조용히' 죽어 서버는 아직 참가자가 있다고 볼 때 — 나가려고 붙은 연결의 hi와 leave 사이에 방장이 돌아와도 방이 열리지 않음
+        {
+          const R = await awayRoom('MEEK');
+          const g = joinTry('MEEK');
+          await until(() => g.waited, 3000, '조용히 끊긴 취소 시험 기다림');
+          const room = __relay.rooms.get('MEEK');
+          slot('MEEK', 'guest').ws.freeze();                 // 참가자 연결이 조용히 죽음 — 서버는 아직 참가자가 있다고 봄
+          const conn0 = room.connect;
+          room.connect = function (ws, p) {                  // 나가려고 붙은 연결(bye=1)의 hi 바로 뒤에 방장이 돌아오는 것처럼
+            conn0.call(this, ws, p);
+            if (p.bye === '1') { R.back = true; this.slots.host.visible = true; this.setPresent('host', true); }
+          };
+          g.raw.close();                                     // 참가자가 취소 (나감 답이 없어 1.5초 뒤 다시 붙어 알림)
+          await until(() => !slot('MEEK', 'guest'), 6000, '조용히 끊긴 채 취소한 참가자 자리 비움');
+          room.connect = conn0;
+          await sleep(200);
+          if (R.joined) fails.push('조용히 끊긴 채 취소 — 방이 열림');
+          if (!slot('MEEK', 'host')) fails.push('조용히 끊긴 채 취소 — 방이 닫힘');
+          R.host.close();
+        }
+        // 기다리다 취소한 참가자의 자리는 바로 비워져, 다른 사람이 들어올 수 있음
+        {
+          const R = await awayRoom('FLAT');
+          const g1 = joinTry('FLAT');
+          await until(() => g1.waited, 3000, '취소 전 기다림');
+          g1.raw.close();                                    // Net.reset이 기다리던 연결을 닫음
+          await until(() => !slot('FLAT', 'guest'), 3000, '취소한 참가자 자리 비움');
+          const g2 = joinTry('FLAT');
+          await until(() => g2.waited || g2.err, 3000, '다음 참가자');
+          if (g2.err) fails.push('취소 뒤 다음 참가자: ' + JSON.stringify(g2.err));
+          R.comeBack();
+          await until(() => g2.link || g2.err, 3000, '다음 참가자와 이어짐');
+          if (g2.link) g2.link.close();
+          R.host.close();
+        }
+        // 이어졌다는 알림(open)을 받기 전에 연결이 조용히 죽어도, 다시 붙으면(hi에 opened) 입장이 끝남
+        {
+          const R = await awayRoom('TEAM');
+          const g = joinTry('TEAM');
+          await until(() => g.waited, 3000, '알림 시험 기다림');
+          slot('TEAM', 'guest').ws.freeze();                 // 참가자 쪽으로 가는 것이 모두 사라짐
+          R.comeBack();                                      // 이때 서버가 open을 보내지만 참가자는 못 받음
+          await until(() => R.joined, 3000, '방장 쪽 이어짐');
+          await until(() => g.link || g.err, 15000, '참가자가 다시 붙어 이어짐');
+          if (!g.link) fails.push('open을 놓친 참가자가 이어지지 못함 ' + JSON.stringify(g.err));
+          else g.link.close();
+          R.host.close();
+        }
+        // 화면을 내린 채 처음 붙은 방장도 자리를 바로 잃지 않음 (자리를 만든 때부터 셈)
+        {
+          document.hidden = true;
+          let gone = null;
+          const h = await RelayLink.host('HUNT', { onError: (e) => { gone = e; } });
+          await sleep(2600);                                 // 서버 정리(2초마다)를 한 번 넘김
+          if (gone || !slot('HUNT', 'host')) fails.push('화면을 내린 채 연 방이 바로 닫힘 ' + JSON.stringify(gone));
+          document.hidden = false;
+          h.close();
+        }
+        // 서버가 자리를 만든 뒤 첫 인사(hi)를 받기 전에 끊겨도, 같은 표로 다시 붙어 그 자리로 이어짐
+        {
+          let joined = null, g = null, gerr = null;
+          const h = await RelayLink.host('MELT', { onJoin: (l) => { joined = l; } });
+          __relay.muteNext = { code: 'MELT', role: 'guest' };
+          RelayLink.join('MELT').then((l) => { g = l; }, (e) => { gerr = e; });
+          await until(() => g || gerr, 8000, '인사 전에 끊긴 참가자');
+          if (!g) fails.push('서버 인사 전에 끊긴 참가자가 같은 자리로 다시 붙지 못함 ' + JSON.stringify(gerr));
+          if (!joined) fails.push('인사 전에 끊긴 시험 — 방장 쪽 이어짐 알림 없음');
+          if (g) g.close();
+          h.close();
+        }
+        // 내 연결이 끊긴 사이 상대가 돌아오면(back을 놓침), 다시 붙을 때 hi로 상대 상태를 바로잡음
+        {
+          let hl = null, back = false;
+          const h = await RelayLink.host('PACK', { onJoin: (l) => { hl = l; } });
+          const g = await RelayLink.join('PACK');
+          await until(() => hl, 3000, '되돌아옴 시험 이어짐');
+          h.hb = function () { if (this.connected) { this.hbAt = Date.now(); this.raw({ $: 'hb', v: back ? 1 : 0 }); } };
+          h.hb();                                            // 방장이 다른 앱으로
+          await until(() => g.peerAway, 3000, '참가자가 방장 자리 비움을 앎');
+          slot('PACK', 'guest').ws.kill();                   // 참가자 연결이 끊긴 사이에
+          back = true;
+          h.hb();                                            // 방장이 돌아옴 — 이 back 알림은 참가자에게 못 감
+          await until(() => g.connected && !g.peerAway, 5000, '다시 붙은 참가자가 방장이 돌아온 것을 앎');
+          await sleep(100);
+          slot('PACK', 'guest').ws.kill();                   // 반대로 — 끊긴 사이 방장이 다시 다른 앱으로 (away를 놓침)
+          await until(() => !g.connected, 3000, '참가자가 끊김을 앎');
+          back = false;
+          h.hb();
+          await until(() => g.connected, 5000, '참가자가 다시 붙음');
+          if (!g.peerAway) fails.push('끊긴 사이 상대가 자리를 비운 것을 다시 붙은 뒤에도 모름');
+          g.close();
+          h.close();
+        }
+        // 다시 잇는 중에 나가도 상대가 바로 앎 — 잠깐 다시 붙어 나감 인사(bye)와 나감을 알림
+        {
+          let hl = null, bye = false, hostClosed = false;
+          const h = await RelayLink.host('FARE', { onJoin: (l) => { hl = l; } });
+          const g = await RelayLink.join('FARE');
+          await until(() => hl, 3000, '나감 시험 이어짐');
+          hl.onMessage = (m) => { if (m && m.t === 'bye') bye = true; };
+          hl.onClose = () => { hostClosed = true; };
+          slot('FARE', 'guest').ws.kill();                   // 참가자 인터넷이 끊김
+          await until(() => !g.connected, 3000, '나감 시험 끊김');
+          g.send({ t: 'bye' });                              // Net.leave와 같음 — 이때는 보관함에만 들어감
+          g.close();
+          await until(() => bye && hostClosed, 4000, '다시 잇는 중에 나간 것을 상대가 앎');
+          if (slot('FARE', 'host') || slot('FARE', 'guest')) fails.push('다시 잇는 중에 나간 방이 남음');
+          h.close();
+        }
+        // 응답이 끊긴(조용히 죽은) 소켓으로 나가도 — 마지막 답이 막 왔더라도 — 나감 답(left)이 없으면 잠깐 다시 붙어 한 번 더 알림 — 상대가 바로 앎
+        {
+          let hl = null, bye = false, hostClosed = false;
+          const h = await RelayLink.host('MUTE', { onJoin: (l) => { hl = l; } });
+          const g = await RelayLink.join('MUTE');
+          await until(() => hl, 3000, '죽은 소켓 시험 이어짐');
+          hl.onMessage = (m) => { if (m && m.t === 'bye') bye = true; };
+          hl.onClose = () => { hostClosed = true; };
+          await until(() => Date.now() - g.rxAt < 300, 3000, '방금 서버 답을 받음');
+          slot('MUTE', 'guest').ws.freeze();                 // 서버가 참가자 소켓을 못 듣고 못 보냄 — 참가자 쪽에서는 아직 열려 있고 마지막 답도 방금 옴
+          if (!g.connected || !g.ws || g.ws.readyState !== 1) fails.push('죽은 소켓 시험 — 나가기 전에 이미 끊김');
+          g.send({ t: 'bye' });
+          g.close();
+          await until(() => bye && hostClosed, 5000, '죽은 소켓으로 나간 것을 상대가 앎');
+          h.close();
+        }
+        // 서버가 자리를 준(hi) 참가자는 입장 제한 시간에 걸려 끊기지 않음 — wait를 놓쳐도 방장이 돌아오면 이어짐
+        {
+          const R = await awayRoom('JUMP');
+          let got = null, err = null;
+          const p = RelayLink.join('JUMP', { timeout: 1200 });
+          const L = p.link, frame0 = L.frame.bind(L);
+          L.frame = (t) => { if (t.includes('"$":"wait"')) return; frame0(t); };   // wait를 놓친 것처럼
+          p.then((l) => { got = l; }, (e) => { err = e; });
+          await sleep(1800);                                 // 입장 제한 시간(시험용 1.2초)을 넘김
+          if (err) fails.push('자리를 받은 참가자가 입장 제한 시간에 끊김 ' + JSON.stringify(err));
+          R.comeBack();
+          await until(() => got || err, 3000, '자리를 받은 참가자가 방장이 돌아온 뒤 이어짐');
+          if (!got) fails.push('자리를 받은 참가자가 이어지지 못함 ' + JSON.stringify(err));
+          else got.close();
+          R.host.close();
+        }
+        // 내 기기→서버 쪽만 끊겨도(상대 메시지는 계속 옴) 서버가 내 hb에 답하지 않으면 죽은 연결로 보고 다시 붙음
+        {
+          let hl = null;
+          const h = await RelayLink.host('DEAF', { onJoin: (l) => { hl = l; } });
+          const g = await RelayLink.join('DEAF');
+          await until(() => hl, 3000, '한쪽 끊김 시험 이어짐');
+          g.onMessage = () => {};
+          const pinger = setInterval(() => hl.send({ t: 'ping' }), 300);   // 상대는 계속 보냄
+          const before = slot('DEAF', 'guest').ws;
+          before.deaf();                                     // 서버가 참가자 쪽 것만 못 들음
+          await until(() => slot('DEAF', 'guest') && slot('DEAF', 'guest').ws && slot('DEAF', 'guest').ws !== before && g.connected, 9000, '한쪽만 끊긴 참가자가 다시 붙음');
+          clearInterval(pinger);
+          g.close(); h.close();
+        }
+        // 참가자가 화면을 내린 채 들어오면(방장은 자리에 있음) wait에 '방장이 자리를 비움 아님'이 실려 옴 — 참가자가 돌아오면 바로 이어짐
+        {
+          let hl = null, waitAway = null, got = null, back = false;
+          const h = await RelayLink.host('PEEK', { onJoin: (l) => { hl = l; } });
+          const url0 = RelayLink.prototype.url;
+          RelayLink.prototype.url = function (resume) { return url0.call(this, resume).replace(/&h=0$/, '&h=1'); };   // 화면을 내린 채 붙음
+          const p = RelayLink.join('PEEK', { onWait: (a) => { waitAway = a; } });
+          RelayLink.prototype.url = url0;
+          const raw0 = p.link.raw.bind(p.link);
+          p.link.raw = (x) => raw0(x && x.$ === 'hb' ? Object.assign({}, x, { v: back ? 1 : 0 }) : x);   // 돌아오기 전까지 hb도 '화면 내림'
+          p.then((l) => { got = l; }, (e) => fails.push('화면 내린 참가자 실패 ' + JSON.stringify(e)));
+          await until(() => waitAway !== null, 3000, '화면 내린 참가자 기다림');
+          if (waitAway !== false) fails.push('화면 내린 참가자 wait의 away: ' + waitAway + ' (기대 false — 방장은 자리에 있음)');
+          await sleep(300);
+          if (hl || got) fails.push('화면을 내린 참가자와 이어짐');
+          back = true;
+          p.link.hb();
+          await until(() => got && hl, 3000, '화면 내렸던 참가자가 돌아온 뒤 이어짐');
+          got.close(); h.close();
+        }
+        // 나가는 순간 온 상대 메시지 안에 "$":"left"가 들어 있어도 서버의 나감 답으로 착각하지 않음 — 서버가 나감을 못 들었으면 다시 붙어 알림
+        {
+          let hl = null, hostClosed = false;
+          const h = await RelayLink.host('TRAP', { onJoin: (l) => { hl = l; } });
+          const g = await RelayLink.join('TRAP');
+          await until(() => hl, 3000, '나감 답 착각 시험 이어짐');
+          g.onMessage = () => {};
+          hl.onClose = () => { hostClosed = true; };
+          slot('TRAP', 'guest').ws.deaf();                   // 서버가 참가자 쪽 것(나감 포함)을 못 들음 — 상대 메시지는 계속 옴
+          g.close();
+          hl.send({ t: 'x', $: 'left' });                    // 그 순간 상대가 보낸 메시지 안에 "$":"left"
+          await until(() => hostClosed, 5000, '나감 답을 착각하지 않고 다시 붙어 나감을 알림');
+          h.close();
+        }
+        // 이상한 받음 번호(숫자로 못 바꾸는 값)를 보내도 서버가 멈추지 않고 방은 그대로
+        {
+          let hl = null, got = null;
+          const h = await RelayLink.host('NUKE', { onJoin: (l) => { hl = l; } });
+          const g = await RelayLink.join('NUKE');
+          await until(() => hl, 3000, '이상한 번호 시험 이어짐');
+          hl.onMessage = (m) => { got = m; };
+          g.raw({ $: 'a', r: { toString: 1, valueOf: 1 } });
+          g.raw({ $: 'a', r: 1e300 });
+          g.send({ t: 'after' });
+          await until(() => got, 3000, '이상한 번호 뒤에도 전달');
+          if (!got || got.t !== 'after') fails.push('이상한 받음 번호 뒤 전달 안 됨');
+          g.close(); h.close();
+        }
+        // 시험용 주소는 머리글 없이는 거절, 다른 사이트(Origin)에서 온 중계 연결도 거절
+        {
+          const base = 'http://127.0.0.1:' + __port + '/__relay/state?room=NUKE';
+          const a = await fetch(base), b = await fetch(base, { headers: { 'x-relay-test': '1' } });
+          if (a.status !== 403 || b.status !== 200) fails.push('시험용 주소 머리글 검사 ' + a.status + '/' + b.status);
+          const tryOrigin = (origin) => new Promise((res) => {
+            let r = 'none';
+            const w = new WebSocket('ws://127.0.0.1:' + __port + '/room/EVAL?role=host&token=originorigin1&v=1&resume=0&r=0&h=0', { headers: { origin } });
+            w.onmessage = () => { r = 'hi'; try { w.close(); } catch (e) { /* */ } };
+            w.onerror = () => { if (r === 'none') r = 'refused'; };
+            w.onclose = () => res(r);
+            setTimeout(() => { try { w.close(); } catch (e) { /* */ } res(r); }, 2000);
+          });
+          const good = await tryOrigin('http://localhost:5317');
+          await sleep(50);
+          const evil = await tryOrigin('https://evil.example');
+          if (good !== 'hi') fails.push('이 컴퓨터 페이지의 중계 연결: ' + good);
+          if (evil !== 'refused') fails.push('다른 사이트 중계 연결: ' + evil);
+        }
+        console.log('방 규칙', fails.length ? '실패 ' + fails.join(' / ') : '좋음 (없는 방·방장 자리 비움 뒤 이어짐·찬 방·같은 코드·나감 알림·꺼진 참가자 자리 넘김·옛 참가자가 새 자리 못 지움·기다리다 취소·open 놓친 뒤 다시 붙어 이어짐·화면 내린 채 연 방·첫 인사 전 끊김·놓친 back·away·이상한 받음 번호·시험 주소 머리글·다른 사이트 연결 거절·넘겨준 자리 되찾기 막음·다시 잇는 중 나감 알림·죽은 소켓으로 나감·자리 받은 참가자 제한 시간·끊긴 채 입장 취소·조용히 끊긴 채 취소·한쪽만 끊김·화면 내린 채 들어온 참가자·나감 답 착각 안 함·화면만 내린 참가자 자리 지킴)');
+
+        // 2) 시합 — 중간에 연결 문제를 일으킴
+        function bot(me, opp, st) {
+          const inp = emptyInput();
+          st.t -= 1 / 60;
+          if (st.t <= 0) { const r = T(); st.plan = r < 0.45 ? 'press' : r < 0.6 ? 'back' : r < 0.75 ? 'guard' : r < 0.85 ? 'side' : 'wait'; st.t = 0.2 + T() * 0.9; }
+          const dir = opp.x > me.x ? 1 : -1, d = Math.abs(opp.x - me.x);
+          if (st.plan === 'press') { if (d > 1.6) inp[dir > 0 ? 'right' : 'left'] = true; }
+          else if (st.plan === 'back') inp[dir > 0 ? 'left' : 'right'] = true;
+          else if (st.plan === 'guard') inp.guard = true;
+          else if (st.plan === 'side') inp[T() < 0.5 ? 'up' : 'down'] = true;
+          if (d < 3.2 && T() < 0.06) { const r = T(); if (r < 0.35) inp.men = true; else if (r < 0.6) inp.kote = true; else if (r < 0.85) inp.do = true; else inp.tsuki = true; }
+          return inp;
+        }
+        function rclient(link, side, D, sl, sr, seed) {
+          const c = { side, link, result: null, hashes: [], stalls: 0, bot: { t: 0, plan: 'wait' }, skipAt: 0.5 + T() * 4 };
+          c.match = new Match({
+            net: true, rng: netRng(seed), label: '시험',
+            left: { name: 'A', color: 'white', isPlayer: side === 'L', look: LOOKS.player, aff: 'a', stance: sl },
+            right: { name: 'B', color: 'blue', isPlayer: side === 'R', look: LOOKS.options[1], aff: 'b', stance: sr },
+            onEnd: (r) => { c.result = r; },
+          });
+          c.me = side === 'L' ? c.match.left : c.match.right;
+          c.ls = new Lockstep({ match: c.match, side, delay: D, g: 1, send: (m) => link.send(m) });
+          c.ls.lag = 1;
+          link.onMessage = (m) => { if (m && (m.t === 'in' || m.t === 'h') && m.g === 1) c.ls.receive(m); };
+          return c;
+        }
+        const troubles = ['kill', 'freeze', 'killHost'];
+        let ok = 0, frames = 0, msgs = 0, resumed = 0;
+        const bad = [];
+        for (let k = 0; k < N; k++) {
+          const code = ROOM_CHARS[k % 25] + ROOM_CHARS[(k * 7 + 3) % 25] + ROOM_CHARS[(k * 11 + 5) % 25] + 'Q';
+          const st = { L: [], R: [] };
+          let hl = null;
+          await RelayLink.host(code, { onJoin: (l) => { hl = l; }, onStatus: (s) => st.L.push(s) });
+          const gl = await RelayLink.join(code, { onStatus: (s) => st.R.push(s) });
+          await until(() => hl, 3000, '시합 ' + k + ' 이어짐');
+          const stances = Object.keys(STANCES), sl = stances[k % 3], sr = stances[Math.floor(k / 3) % 3];
+          const D = 3 + (k % 3), trouble = troubles[k % 3];
+          const A = rclient(hl, 'L', D, sl, sr, 3000 + k), B = rclient(gl, 'R', D, sl, sr, 3000 + k);
+          const sent0 = hl.seq + gl.seq;
+          let done = false, it = 0;
+          const t0 = Date.now();
+          while ((!A.result || !B.result) && A.ls.desync < 0 && B.ls.desync < 0 && Date.now() - t0 < 120000) {
+            let moved = false;
+            for (const c of [A, B]) {
+              if (c.result) continue;
+              const m = c.match, opp = m.other(c.me);
+              let bits = m.phase === 'fight' ? packInput(bot(c.me, opp, c.bot)) : 0;
+              if ((m.phase === 'intro' || m.phase === 'end') && c.ls.frame / 60 > c.skipAt && T() < 0.05) bits |= NET_SKIP;
+              c.ls.sample(bits);
+              if (c.ls.tick()) { c.hashes.push(c.ls.hash()); moved = true; } else c.stalls++;
+            }
+            if (!done && A.match.phase === 'fight' && A.match.gtime > 1 + (k % 4) * 0.7) {   // 첫 겨루기 몇 초 안에 — 일찍 끝나는 시합도 있어서
+              done = true;
+              const s = slot(code, trouble === 'killHost' ? 'host' : 'guest');
+              if (trouble === 'freeze') s.ws.freeze(); else s.ws.kill();
+            }
+            if (!moved || ++it % 8 === 0) await new Promise((r) => setImmediate(r));
+          }
+          const n = Math.min(A.hashes.length, B.hashes.length);
+          let diff = -1;
+          for (let i = 0; i < n; i++) if (A.hashes[i] !== B.hashes[i]) { diff = i; break; }
+          const re = st.L.concat(st.R).filter((s) => s === 'reconnecting').length;
+          const same = diff < 0 && A.result && B.result && A.result.leftPoints.join() === B.result.leftPoints.join()
+            && A.result.rightPoints.join() === B.result.rightPoints.join() && A.result.playerWon !== B.result.playerWon;
+          if (same && done && re > 0) ok++;
+          else bad.push(k + '(' + trouble + '): ' + (!A.result || !B.result ? '안 끝남' : diff >= 0 ? diff + '칸에서 어긋남' : !done ? '문제를 못 일으킴' : re === 0 ? '다시 붙지 않음' : '결과 다름') + (A.ls.desync >= 0 || B.ls.desync >= 0 ? ' 해시 어긋남' : ''));
+          frames += A.ls.frame; msgs += hl.seq + gl.seq - sent0; resumed += re;
+          hl.close(); gl.close();
+          await sleep(30);
+        }
+        console.log('시합', N, '· 연결 문제(갑자기 끊김·답 멈춤·방장 끊김) 뒤에도 두 기기 같음', ok + '/' + N, bad.length ? '— ' + bad.join(', ') : '');
+        console.log('다시 붙은 횟수', resumed, '· 시합 1초에 보낸 메시지(두 사람 합)', (msgs / (frames / 60)).toFixed(1), '· 평균 시합 길이', (frames / N / 60).toFixed(1) + '초');
+        return fails.length === 0 && ok === N;
+      })()`).then((good) => {
+        if (!good) { console.log('실패'); process.exitCode = 1; }
+      }, (e) => { console.log('실패 —', e && (e.message || (e.constructor && e.constructor.name) + ' ' + JSON.stringify(e))); process.exitCode = 1; }).finally(() => { relay.close(); server.close(); setTimeout(() => process.exit(), 50); });
+    });
+  });
 } else if (mode === 'flow' || mode === 'teamflow') {
   // 전체 화면 흐름을 자동으로 — 개인전: 종목 → 준비 → 대진표 → 소개 → 시합 → 결과 … / 단체전: 대진표 → 팀 표 → 정렬·파이팅 → 시합들 → 정렬 → 결과 …
   vm.runInThisContext(`

@@ -13,4 +13,6 @@ desktop.ini
 
 # 기타
 node_modules/
+.wrangler/
+.dev.vars
 *.log

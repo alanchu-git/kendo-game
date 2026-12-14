@@ -1,0 +1,16 @@
+# 온라인 대전 중계 서버 (Cloudflare Workers) — server 폴더에서 npx wrangler deploy
+name = "kendo-relay"
+main = "worker.js"
+compatibility_date = "2025-09-01"
+# 기다리는 일(ctx.waitUntil 등)이 남아 있으면 연결이 하나도 없어도 방을 메모리에서 내리지 않음 (2026-10-01부터 기본값인 것을 미리 켬).
+#  이게 없으면 두 사람이 함께 끊긴 이어진 방이 70~140초 만에 내려가 메시지 보관함이 사라짐 — 실서버에서 30초는 이어지고 100초는 못 이음을 확인
+compatibility_flags = ["durable_object_io_tasks_prevent_eviction"]
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "RoomObject"
+
+# 무료 플랜은 SQLite 저장소를 쓰는 Durable Object만 됨
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RoomObject"]

@@ -1,0 +1,6 @@
+{
+  "name": "kendo-relay",
+  "private": true,
+  "type": "module",
+  "description": "전국 사회인 검도 대회 온라인 대전 중계 서버 (Cloudflare Workers)"
+}

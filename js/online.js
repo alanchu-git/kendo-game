@@ -1,15 +1,16 @@
 'use strict';
 /*
- * 온라인 대전 — 친구와 방 코드(4자리)로 1대1. 서버 없이 두 브라우저를 바로 이음 (WebRTC · PeerJS)
+ * 온라인 대전 — 친구와 방 코드(4자리)로 1대1. 작은 중계 서버(server/)를 거쳐 두 기기를 이음
  *
  *  맞춰 가기(lockstep) — 두 기기가 같은 시합을 똑같이 계산하고, 주고받는 것은 칸(1/60초)마다 누른 키뿐.
  *    내가 누른 키는 D칸 뒤에 쓰이도록 미리 보내고, 상대 키가 아직 안 온 칸에서는 기다림.
+ *    키가 그대로면 두 칸씩 모아 보냄 (바뀌면 바로) — 중계 서버로 가는 메시지 수를 줄임.
  *    D는 시작할 때 잰 왕복 시간으로 정함 (가까우면 3칸 = 0.05초).
  *  같은 계산 — 판정 난수는 두 기기가 같은 씨앗을 씀. sin·cos·pow 같은 함수는 브라우저마다 끝자리가
  *    다를 수 있어, 시합을 한 칸 계산하는 동안만 사칙연산으로 만든 함수(DetMath)로 바꿔 씀.
  *    1초마다 시합 상태를 줄인 값(해시)을 주고받아 어긋나면 알림.
- *  연결(PeerLink) — 지금은 PeerJS 공개 중계로 서로를 찾음. 나중에 서버를 두면 같은 모양
- *    (send · onMessage · onClose · close)의 연결을 새로 만들어 바꿔 끼우면 되고, 시합·화면은 그대로 씀.
+ *  연결(RelayLink) — 중계 서버에 WebSocket으로 붙음. 잠깐 끊겨도 다시 붙어 이어 감. 연결 부분만 바꿔 끼울 수 있게
+ *    같은 모양(send · onMessage · onClose · close)으로 두어, 시합·화면은 연결 방식과 상관없이 그대로 씀.
  */
 
 // ── 어느 브라우저에서나 똑같이 나오는 수학 함수 (덧셈·뺄셈·곱셈·나눗셈·제곱근·내림만 씀) ──
@@ -121,6 +122,7 @@ function detStep(fn) {
 const NET_KEYS = ['left', 'right', 'up', 'down', 'kote', 'men', 'do', 'tsuki', 'guard'];
 const NET_SKIP = 1 << 9, NET_QUIT = 1 << 10;
 const NET_PRESS = (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | NET_SKIP | NET_QUIT;   // 누른 순간만 있는 키 — 기다리는 동안 눌러도 모아 둠
+const NET_ALL = ((1 << NET_KEYS.length) - 1) | NET_SKIP | NET_QUIT;                    // 키 값이 쓸 수 있는 비트 전부
 function packInput(inp) {
   let b = 0;
   for (let i = 0; i < NET_KEYS.length; i++) if (inp[NET_KEYS[i]]) b |= 1 << i;
@@ -158,6 +160,9 @@ class Lockstep {
     this.mine = new Map();
     this.theirs = new Map();
     this.desync = -1;                 // 어긋난 칸 (없으면 -1)
+    this.outB = [];                   // 아직 안 보낸 내 키 (outF까지)
+    this.outF = 0;
+    this.lastB = -1;
   }
   /* 이번 화면 칸에 누른 키 — 움직임·막기는 지금 것, 치기·건너뛰기·기권은 보낼 때까지 모아 둠 */
   sample(bits) {
@@ -167,8 +172,13 @@ class Lockstep {
   receive(msg) {
     if (msg.g !== this.g) return;
     if (msg.t === 'in') {
-      this.inp[this.other].set(msg.f, msg.b | 0);
-      if (msg.f > this.lastRemote) this.lastRemote = msg.f;
+      const bs = Array.isArray(msg.b) ? msg.b : [msg.b], f = msg.f;
+      // 묶음은 1~8칸, 칸 번호는 정수이고 지금 칸 근처만 — 이상한 메시지가 '받은 칸'(속도 조절)을 앞당기거나 표를 부풀리지 않게
+      //  (두 기기는 서로의 키 없이는 못 나아가서 2D칸 넘게 벌어지지 않음 — 넉넉히 잡음)
+      if (!bs.length || bs.length > 8 || !Number.isSafeInteger(f) || f < this.frame - 120 || f > this.frame + 600) return;
+      for (const v of bs) if (!Number.isInteger(v) || v < 0 || v > NET_ALL) return;   // 키 값이 하나라도 이상하면 묶음 전체를 버림 (반만 넣지 않게)
+      for (let i = 0; i < bs.length; i++) this.inp[this.other].set(f - bs.length + 1 + i, bs[i]);
+      if (f > this.lastRemote) this.lastRemote = f;
     } else if (msg.t === 'h') {
       this.theirs.set(msg.f, msg.h);
       this.checkHash(msg.f);
@@ -178,21 +188,32 @@ class Lockstep {
   advantage() { return this.frame - (this.lastRemote - this.D + 1 + this.lag); }
   /* 화면 한 칸마다 — 상대 키가 와 있으면 시합을 한 칸 계산. 계산했으면 true */
   tick() {
-    if (this.m.done || this.desync >= 0) return false;
+    if (this.m.done || this.desync >= 0) { this.flush(); return false; }
     // 상대보다 2칸 넘게 앞서 있으면 가끔 한 칸 쉼 — 둘이 비슷한 칸에 있어야 늦게 온 키 때문에 멈추는 일이 적음
     if (this.rest > 0) this.rest--;
-    else if (this.advantage() >= 2) { this.rest = 8; this.rests++; return false; }
-    if (!this.inp[this.other].has(this.frame)) { this.waitT += CONFIG.STEP; this.waits++; return false; }
+    else if (this.advantage() >= 2) { this.rest = 8; this.rests++; this.flush(); return false; }
+    if (!this.inp[this.other].has(this.frame)) { this.waitT += CONFIG.STEP; this.waits++; this.flush(); return false; }
     this.waitT = 0;
     if (this.nextLocal <= this.frame + this.D) this.commit();
     this.step();
+    if (this.m.done) this.flush();   // 끝난 칸의 키도 상대에게 가야 상대도 끝남
     return true;
   }
   commit() {
     const b = this.held | this.press, f = this.nextLocal++;
     this.press = 0;
     this.inp[this.side].set(f, b);
-    this.send({ t: 'in', g: this.g, f, b });
+    // 보내는 횟수를 줄임 — 키가 바뀌면 바로, 그대로면 두 칸씩 모아 보냄 (중계 서버 요금이 메시지 수로 매겨짐)
+    //  모아 둔 채 이 칸을 못 넘기면(상대를 기다림·쉼·끝) tick이 바로 보냄 — 서로 상대의 남은 키를 기다리며 멈추지 않게
+    this.outB.push(b);
+    this.outF = f;
+    if (this.outB.length >= 2 || b !== this.lastB) this.flush();
+    this.lastB = b;
+  }
+  flush() {
+    if (!this.outB.length) return;
+    this.send({ t: 'in', g: this.g, f: this.outF, b: this.outB });
+    this.outB = [];
   }
   step() {
     const m = this.m, F = this.frame;
@@ -230,7 +251,11 @@ class Lockstep {
   /* 시합 상태를 줄인 값 — 두 기기가 같은 칸에서 같은 값이어야 함 */
   hash() {
     const m = this.m, parts = [this.frame, m.phase, m.clock, m.gtime, m.hitstop, m.rng.n];
-    for (const f of m.fighters) parts.push(f.x, f.z, f.vx, f.vz, f.state, f.points.join('/'), f.gauge, f.facing, f.attackId);
+    for (const f of m.fighters) {
+      const a = f.attack, g = f.guard;   // 치는 중·막는 중인 정도도 넣음 — 다음 판정을 가르는 값
+      parts.push(f.x, f.z, f.vx, f.vz, f.state, f.points.join('/'), f.gauge, f.facing, f.attackId,
+        a ? `${a.type}:${a.t}` : '-', g ? `${g.type}:${g.t}:${g.dur}` : '-');
+    }
     const s = parts.join('|');
     let h = 0x811c9dc5;
     for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
@@ -246,124 +271,316 @@ function netRng(seed) {
   return rng;
 }
 
-// ── 연결 — PeerJS (브라우저끼리 WebRTC, 공개 중계 서버로 서로를 찾음) ──
-const PEERJS_URL = 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';
-const PEER_PREFIX = 'kendo-kg27-';
+// ── 연결 — 중계 서버(server/)를 거쳐 두 기기를 이음 ──
+//  두 사람이 서버의 같은 방에 붙고, 서버가 메시지를 서로에게 건넴. 휴대폰이 잠깐 다른 앱에 다녀오거나
+//  와이파이↔데이터가 바뀌어 끊겨도 다시 붙어 이어 감: 보낸 메시지에 번호를 붙여 서버가 받았다고 할 때까지 보관하고,
+//  다시 붙으면 서버가 받은 번호 다음부터 다시 보냄 (서버도 상대가 못 받은 것을 보관했다가 다시 보냄)
+const RELAY_PROTO = 1;
+const RELAY_PROD = 'wss://kendo-relay.kendo-relay.workers.dev';   // 올린 중계 서버(Cloudflare) 주소 — 바꾸려면 README '중계 서버 올리기'
+const RELAY_GIVEUP = 190000;    // 이만큼 다시 붙지 못하면 끝 (서버는 이어진 뒤 3분까지 자리를 남겨 둠)
+const RELAY_ERR = { taken: 'unavailable-id', none: 'peer-unavailable', full: 'full', bad: 'version', server: 'server', gone: 'gone', lost: 'lost' };
 
-function loadPeerJS() {
-  if (window.Peer) return Promise.resolve();
-  if (!loadPeerJS.p) {
-    loadPeerJS.p = new Promise((res, rej) => {
-      const s = document.createElement('script');
-      s.src = PEERJS_URL;
-      s.onload = () => (window.Peer ? res() : rej({ type: 'load' }));
-      s.onerror = () => { loadPeerJS.p = null; rej({ type: 'load' }); };
-      document.head.appendChild(s);
-    });
-  }
-  return loadPeerJS.p;
+/* 중계 서버 주소 — 내 컴퓨터(localhost)에서는 tools/serve.js가 같이 맡고, ?relay=주소로 바꿔 시험할 수 있음 */
+function relayUrl() {
+  const local = /^(localhost|127\.0\.0\.1)$/.test(location.hostname || '');
+  const q = local && new URLSearchParams(location.search).get('relay');
+  if (q) return q.replace(/\/+$/, '');
+  if (local) return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
+  return RELAY_PROD;
 }
+/* 다시 붙을 때 같은 사람인지 알아보는 표 — 방마다 새로 만듦 */
+function netToken() {
+  const A = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789', a = new Uint8Array(20);
+  crypto.getRandomValues(a);
+  return Array.from(a, (x) => A[x % A.length]).join('');
+}
+const pageHidden = () => typeof document !== 'undefined' && !!document.hidden;
+const relaySeq = (v) => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : 0);
 
-/* 이어진 연결 하나 — send(obj) · close() · onMessage(obj) · onClose() */
-class PeerLink {
-  constructor(peer, conn) {
-    this.peer = peer;
-    this.conn = conn;
-    this.open = true;
-    this.onMessage = null;
-    this.onClose = null;
-    conn.on('data', (d) => { if (this.open && this.onMessage) this.onMessage(d); });
-    const closed = () => {
-      if (!this.open) return;
-      this.open = false;
-      if (this.onClose) this.onClose();
+/* 이어진 연결 하나 — send(obj) · close() · onMessage(obj) · onClose() · onPeer(자리 비움 여부) · onStatus('ok'|'reconnecting') */
+class RelayLink {
+  constructor(code, role, o = {}) {
+    this.early = [];         // 받는 곳(onMessage)을 붙이기 전에 온 메시지
+    Object.assign(this, {
+      code, role, o, token: netToken(),
+      open: true,            // 이 방이 아직 살아 있음
+      opened: false,         // 상대와 이어졌음
+      openFired: false,      // 이어졌다는 알림(o.onOpen)을 냈음 — 'open'으로 알든 다시 붙은 'hi'로 알든 한 번만
+      everHi: false,         // 서버에 한 번이라도 붙었음
+      connected: false, ws: null,
+      seq: 0, outbox: [],    // 내가 보낸 메시지 — 서버가 받았다고 할 때까지 보관 (다시 붙으면 다시 보냄)
+      recv: 0,               // 상대 메시지를 받은 마지막 번호
+      retry: 0, lostAt: 0, reT: 0, hiT: 0,
+      firstTries: 0,         // 서버 인사(hi)를 한 번도 못 받고 끊긴 횟수 — 같은 표로 다시 시도 (서버가 이미 자리를 만들었을 수 있음)
+      peerAway: false,       // 상대가 자리를 비웠는지 (서버가 알려 줌)
+      hbAt: 0, askAt: 0, rxAt: 0,   // 살아 있음(hb)을 마지막으로 보낸 때 · 답을 기다리기 시작한 때 · 서버에서 무엇이든 받은 때
+      hbN: 0, askN: 0, ackN: 0,     // 보낸 hb 번호 · 답을 기다리는 hb 번호 · 서버가 답한 hb 번호 (상대 메시지가 와도 서버가 내 hb에 답해야 살아 있음)
+      onMessage: null, onClose: null, onPeer: null, onStatus: o.onStatus || null,
+    });
+    this.hbT = setInterval(() => this.beat(), 1000);
+    this.onVis = () => {
+      this.hb();
+      if (!pageHidden() && this.open && this.everHi && !this.ws) { clearTimeout(this.reT); this.connect(true); }   // 돌아오면 바로 다시 붙음
     };
-    conn.on('close', closed);
-    conn.on('error', closed);
+    if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('visibilitychange', this.onVis);
   }
-  send(obj) {
+  url(resume) {
+    return `${relayUrl()}/room/${this.code}?role=${this.role}&token=${this.token}&v=${RELAY_PROTO}&resume=${resume ? 1 : 0}&r=${this.recv}&h=${pageHidden() ? 1 : 0}`;
+  }
+  connect(resume) {
+    let ws;
+    try { ws = new WebSocket(this.url(resume)); } catch (e) { this.dropped(); return; }
+    this.ws = ws;
+    // 다시 붙는 중에 서버 인사(hi)도 끊김 알림도 오지 않으면(연결 시도가 멈춤) 10초 뒤 그 시도를 버리고 다시 함
+    clearTimeout(this.hiT);
+    if (this.everHi) this.hiT = setTimeout(() => { if (this.ws === ws && !this.connected) { this.ws = null; try { ws.close(); } catch (e) { /* */ } this.dropped(); } }, 10000);
+    ws.onmessage = (e) => { if (this.ws === ws && typeof e.data === 'string') { this.rxAt = Date.now(); this.frame(e.data); } };
+    ws.onclose = () => { if (this.ws === ws) { this.ws = null; this.dropped(); } };
+  }
+  frame(text) {
+    let x;
+    try { x = JSON.parse(text); } catch (e) { return; }
+    if (!x || typeof x !== 'object') return;
+    if (x.$ !== undefined) { this.control(x); return; }
+    if (x.s !== this.recv + 1) return;          // 이미 받은 것은 버림
+    this.recv = x.s;
+    if (this.recv % 30 === 0) this.raw({ $: 'a', r: this.recv });   // 받았다고 알려 서버 보관함을 비움
     if (!this.open) return;
-    try { this.conn.send(obj); } catch (e) { /* 끊어지는 중 */ }
+    if (this.onMessage) this.onMessage(x.m); else this.early.push(x.m);
   }
-  close() {
-    this.open = false;
-    try { this.conn.close(); } catch (e) { /* 이미 닫힘 */ }
-    try { this.peer.destroy(); } catch (e) { /* 이미 닫힘 */ }
+  get onMessage() { return this._onMessage; }
+  set onMessage(f) {
+    this._onMessage = f;
+    while (f && this.early.length && this.open && this._onMessage === f) f(this.early.shift());
   }
-  /* 방 열기 — 열리면 peer를 돌려주고, 상대가 들어오면 onJoin(link). 두 번째 사람은 'full'을 받고 끊김 */
-  static host(code, onJoin, onError) {
-    return loadPeerJS().then(() => new Promise((res, rej) => {
-      const peer = new window.Peer(PEER_PREFIX + code, { debug: 0 });
-      let opened = false, taken = null;
-      peer.on('open', () => { opened = true; res(peer); });
-      peer.on('error', (e) => {
-        if (!opened) { try { peer.destroy(); } catch (x) { /* */ } rej(e); } else if (!taken) onError(e);
-      });
-      // 중계 서버와 잠깐 끊기면 다시 붙음 (닫는 중이면 그대로) — 이미 이어진 상대와는 상관없음
-      peer.on('disconnected', () => setTimeout(() => {
-        if (!taken && !peer.destroyed && peer.disconnected) try { peer.reconnect(); } catch (e) { /* */ }
-      }, 1000));
-      peer.on('connection', (conn) => {
-        if (taken) {
-          conn.on('open', () => { conn.send({ t: 'full' }); setTimeout(() => conn.close(), 600); });
-          return;
+  control(x) {
+    switch (x.$) {
+      case 'hi': {
+        const got = relaySeq(x.got);
+        while (this.outbox.length && this.outbox[0].s <= got) this.outbox.shift();
+        if (this.outbox.length && this.outbox[0].s !== got + 1) { this.end('lost'); return; }   // 서버가 못 받은 것을 여기서도 이미 버림
+        clearTimeout(this.hiT);
+        Object.assign(this, { connected: true, everHi: true, retry: 0, lostAt: 0, askN: this.hbN, ackN: this.hbN });   // 지난 연결의 hb 답은 오지 않음
+        for (const e of this.outbox) this.raw(e);
+        this.hb();
+        this.status('ok');
+        if (this.o.onHi) this.o.onHi(this);
+        if (x.opened) {
+          this.markOpen();                 // 'open'을 받기 전에 끊겼다가 다시 붙음 — 이미 이어진 방
+          this.setPeer(!!x.away);          // 끊긴 사이 놓친 away·back 대신 지금 상태
         }
-        taken = conn;
-        const drop = () => { if (taken === conn) taken = null; };   // 열리기 전에 끊기면 다음 사람을 받음
-        conn.on('error', drop);
-        conn.on('close', drop);
-        conn.on('open', () => {
-          conn.off('error', drop);
-          conn.off('close', drop);
-          onJoin(new PeerLink(peer, conn));
-        });
-      });
-    }));
+        break;
+      }
+      case 'open': this.markOpen(); break;
+      case 'wait': if (this.o.onWait) this.o.onWait(x.away !== false); break;   // 아직 못 이어짐 — away: 방장이 자리를 비움 (false면 내가 화면을 내린 채 붙어서, 돌아오면 이어짐)
+      case 'away': case 'back': this.setPeer(x.$ === 'away'); break;
+      case 'hb': { const n = relaySeq(x.n); if (n > this.ackN) this.ackN = n; break; }   // 서버가 내 hb를 받았다는 답
+      case 'a': { const r = relaySeq(x.r); while (this.outbox.length && this.outbox[0].s <= r) this.outbox.shift(); break; }
+      default: if (RELAY_ERR[x.$]) this.end(x.$);    // gone · none · full · taken · bad
+    }
   }
-  /* 방 코드로 들어가기 */
-  static join(code, timeout = 20000) {
-    return loadPeerJS().then(() => new Promise((res, rej) => {
-      const peer = new window.Peer({ debug: 0 });
-      let done = false;
-      const fail = (e) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        try { peer.destroy(); } catch (x) { /* */ }
-        rej(e);
+  setPeer(away) {
+    this.peerAway = away;
+    if (this.onPeer) this.onPeer(away);
+  }
+  markOpen() {
+    this.opened = true;
+    if (this.openFired || !this.open) return;
+    this.openFired = true;
+    if (this.o.onOpen) this.o.onOpen(this);
+  }
+  send(m) {
+    if (!this.open) return;
+    const e = { s: ++this.seq, m };
+    this.outbox.push(e);
+    if (this.outbox.length > 8000) { this.end('lost'); return; }   // 너무 오래 보내지 못함
+    if (this.connected) this.raw(e);
+  }
+  raw(x) {
+    const ws = this.ws;
+    if (ws && ws.readyState === 1) try { ws.send(JSON.stringify(x)); } catch (e) { /* 끊어지는 중 — 다시 붙으면 다시 보냄 */ }
+  }
+  hb() {
+    if (!this.connected) return;
+    const now = Date.now();
+    this.hbN++;
+    if (this.ackN >= this.askN) { this.askAt = now; this.askN = this.hbN; }   // 이미 답을 기다리는 중이면 그 시작 때를 그대로 둠
+    this.hbAt = now;
+    this.raw({ $: 'hb', v: pageHidden() ? 0 : 1, n: this.hbN });
+  }
+  /* 1초마다 — 2초마다 살아 있음(hb)을 보내고, 보낸 뒤 4.5초가 지나도록 서버가 그 hb에 답하지 않으면 연결이 죽은 것으로 보고 다시 붙음
+   *  (와이파이↔데이터가 바뀌면 끊김 알림 없이 몇 분씩 그대로 있는 일이 있음. 한쪽만 끊겨 상대 메시지는 계속 오는 일도 있어 서버 답으로만 봄) */
+  beat() {
+    if (!this.connected) return;
+    const now = Date.now();
+    if (this.askN > this.ackN && now - this.askAt > 4500) {
+      const ws = this.ws;
+      this.ws = null;
+      if (ws) try { ws.close(); } catch (e) { /* 이미 닫힘 */ }
+      this.dropped();
+      return;
+    }
+    if (now - this.hbAt >= 2000) this.hb();
+  }
+  status(s) { if (this.onStatus) this.onStatus(s); }
+  /* 끊김 — 서버에 붙은 적이 있으면 조금씩 간격을 늘리며 다시 붙음 */
+  dropped() {
+    this.connected = false;
+    if (!this.open) return;
+    if (!this.everHi) {
+      // 서버 인사를 받기 전에 끊김 — 같은 표로 몇 번 더 (서버가 자리를 이미 만들었으면 그 자리로 이어짐), 그래도 안 되면 서버에 닿지 못함
+      if (++this.firstTries > 3) { this.end('server'); return; }
+      clearTimeout(this.reT);
+      this.reT = setTimeout(() => { if (this.open && !this.ws) this.connect(false); }, 400 * this.firstTries);
+      return;
+    }
+    this.status('reconnecting');
+    const now = Date.now();
+    if (!this.lostAt) this.lostAt = now;
+    if (now - this.lostAt > RELAY_GIVEUP) { this.end('lost'); return; }
+    clearTimeout(this.reT);
+    this.reT = setTimeout(() => { if (this.open && !this.ws) this.connect(true); }, Math.min(5000, 400 * 2 ** this.retry++));
+  }
+  /* 방이 끝남(서버가 닫음·다시 붙지 못함) — 이어지기 전이면 실패로, 이어진 뒤면 onClose */
+  end(why) {
+    if (!this.open) return;
+    this.open = false;
+    this.cleanup();
+    if (!this.opened) { if (this.o.onFail) this.o.onFail({ type: why === 'lost' ? 'server' : RELAY_ERR[why] || 'server' }); }
+    else if (this.onClose) this.onClose();
+  }
+  /* 내가 나감 — 서버에 알리고 닫음 */
+  close() {
+    if (!this.open) return;
+    this.open = false;
+    const ws = this.ws, unsent = this.connected ? [] : this.outbox.slice();
+    this.ws = null;                          // 정리(cleanup)에서 닫지 않고 아래에서 나감 답을 기다림
+    this.cleanup();
+    if (!ws || ws.readyState !== 1) {        // 연결이 없음(다시 잇는 중) — 잠깐 다시 붙어 알림
+      if (ws) try { ws.close(); } catch (e) { /* */ }
+      this.farewell();
+      return;
+    }
+    // 서버 인사(hi)를 받기 전이라도 열려 있으면 이 연결로 알림 — 서버는 연결을 받는 순간 자리를 만듦.
+    //  인사를 기다리던 중이면 못 보낸 메시지(나감 인사 bye 포함)부터 (서버는 이미 받은 번호는 버림).
+    //  서버가 나감을 받았다는 답(left)이 1.5초 안에 없으면(소식이 끊긴 소켓 — 와이파이↔데이터가 바뀐 직후 등) 다시 붙어 한 번 더 알림
+    let settled = false, t = 0;
+    const settle = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(t);
+      try { ws.close(1000); } catch (e) { /* */ }
+      if (!ok) this.farewell();
+    };
+    t = setTimeout(() => settle(false), 1500);
+    ws.onmessage = (e) => {                  // 서버의 답만 봄 — 상대 메시지({s, m})는 맨 위에 $가 없음 (m 안에 무엇이 있든)
+      let x = null;
+      try { x = JSON.parse(e.data); } catch (er) { return; }
+      if (x && (x.$ === 'left' || x.$ === 'gone')) settle(true);
+    };
+    ws.onclose = () => settle(false);
+    try { for (const e of unsent) ws.send(JSON.stringify(e)); ws.send(JSON.stringify({ $: 'leave' })); } catch (e) { settle(false); }
+  }
+  /* 나감을 서버에 못 알렸음 — 화면은 이미 닫혔고, 연결만 15초 안에 몇 번 '나가려고 붙음(bye=1)'으로 다시 붙어
+   *  서버가 못 받은 메시지(나감 인사 포함)를 보내고 나감을 알림. 서버는 이 연결을 돌아온 것으로 치지 않음(이어지지 않은 방을 열지 않음).
+   *  서버가 나감을 받았다(left)거나 방이 이미 없다고 하면 끝, 끝내 못 붙으면 그만 (상대 쪽은 서버가 자리 비움을 알리고 3분 뒤 방을 닫음) */
+  farewell() {
+    const out = this.outbox.slice(), url = this.url(true) + '&bye=1', until = Date.now() + 15000;
+    const go = (n) => {
+      let ws, sent = false, done = false;
+      try { ws = new WebSocket(url); } catch (e) { return; }
+      const t = setTimeout(() => { try { ws.close(); } catch (e) { /* */ } }, Math.max(1, until - Date.now()));
+      ws.onmessage = (e) => {
+        let x = null;
+        try { x = JSON.parse(e.data); } catch (er) { return; }
+        if (!x || done) return;
+        try {
+          if (x.$ === 'hi' && !sent) {          // 자리가 아직 있음 — 서버가 받은 다음 것부터 보내고 나감
+            sent = true;
+            const got = relaySeq(x.got);
+            for (const m of out) if (m.s > got) ws.send(JSON.stringify(m));
+            ws.send(JSON.stringify({ $: 'leave' }));
+          } else if (x.$ === 'left' || RELAY_ERR[x.$]) {   // 나감을 받음 · 방이나 자리가 이미 없음
+            done = true;
+            clearTimeout(t);
+            ws.close(1000);
+          }
+        } catch (er) { /* 끊어지는 중 */ }
       };
-      const timer = setTimeout(() => fail({ type: 'timeout' }), timeout);
-      peer.on('error', fail);
-      peer.on('open', () => {
-        const conn = peer.connect(PEER_PREFIX + code, { reliable: true, serialization: 'json' });
-        conn.on('error', fail);
-        conn.on('close', () => fail({ type: 'closed' }));
-        conn.on('open', () => {
-          if (done) return;
-          done = true;
-          clearTimeout(timer);
-          res(new PeerLink(peer, conn));
-        });
+      ws.onclose = () => {
+        clearTimeout(t);
+        if (!done && n < 3 && Date.now() + 1000 * n < until) setTimeout(() => go(n + 1), 1000 * n);
+      };
+    };
+    go(1);
+  }
+  destroy() { this.close(); }
+  cleanup() {
+    clearInterval(this.hbT);
+    clearTimeout(this.reT);
+    clearTimeout(this.hiT);
+    if (typeof document !== 'undefined' && document.removeEventListener) document.removeEventListener('visibilitychange', this.onVis);
+    const ws = this.ws;
+    this.ws = null;
+    this.connected = false;
+    if (ws) try { ws.close(1000); } catch (e) { /* 이미 닫힘 */ }
+  }
+
+  /* 방 열기 — 서버에 방이 생기면 연결을 돌려주고(Net은 peer로 들고 있음), 상대가 들어오면 o.onJoin(link)
+   *  host·join이 돌려주는 약속의 .link는 만든 연결 — 끝나기 전에 취소하면 그것을 닫음 */
+  static host(code, o = {}) {
+    let link = null;
+    const p = new Promise((res, rej) => {
+      let done = false;
+      const timer = setTimeout(() => { if (!done) { done = true; link.close(); rej({ type: 'server' }); } }, o.timeout || 20000);
+      link = new RelayLink(code, 'host', {
+        onStatus: o.onStatus,
+        onHi: () => { if (!done) { done = true; clearTimeout(timer); res(link); } },
+        onOpen: () => { if (o.onJoin) o.onJoin(link); },
+        onFail: (e) => { if (!done) { done = true; clearTimeout(timer); rej(e); } else if (o.onError) o.onError(e); },
       });
-    }));
+      link.connect(false);
+    });
+    p.link = link;
+    return p;
+  }
+  /* 방 코드로 들어가기 — 상대와 이어지면 연결을 돌려줌. 바로 못 이어지면 o.onWait(방장이 자리를 비웠는지) 뒤 이어질 때까지 기다림 */
+  static join(code, o = {}) {
+    let link = null;
+    const p = new Promise((res, rej) => {
+      let done = false;
+      // 서버에 닿아 자리를 받기(hi)까지만 20초 — 그 뒤로는 wait·open을 놓쳤더라도 다시 잇기 한도(약 3분)나 서버의 방 닫힘 알림을 따름
+      const timer = setTimeout(() => { if (!done) { done = true; link.close(); rej({ type: 'timeout' }); } }, o.timeout || 20000);
+      link = new RelayLink(code, 'guest', {
+        onStatus: o.onStatus,
+        onHi: () => clearTimeout(timer),
+        onWait: (away) => { if (o.onWait) o.onWait(away); },
+        onOpen: () => { if (!done) { done = true; clearTimeout(timer); res(link); } },
+        onFail: (e) => { if (!done) { done = true; clearTimeout(timer); rej(e); } },
+      });
+      link.connect(false);
+    });
+    p.link = link;
+    return p;
   }
 }
 
 // ── 온라인 진행 — 방 열기·들어가기, 인사(이름·자세·버전), 준비, 시작 신호, 왕복 시간 ──
 const NET_PROTO = 1;
 const ROOM_CHARS = 'ACDEFHJKLMNPQRTUVWXY34679';   // 헷갈리는 글자(0·O·1·I·B·8·S·5·G·2·Z)는 뺌
+/* 상대가 보낸 자세 — STANCES에 직접 있는 이름만 받고 그 밖은 중단 */
+function netStance(s) { return typeof s === 'string' && Object.prototype.hasOwnProperty.call(STANCES, s) ? s : 'chudan'; }
 
 function netErrorText(e) {
   switch (e && e.type) {
-    case 'load': return '온라인 연결 도구를 불러오지 못했습니다 — 인터넷 연결을 확인해 주세요';
     case 'peer-unavailable': return '그 코드의 방이 없습니다 — 코드를 다시 확인해 주세요';
     case 'full': return '이미 두 사람이 겨루고 있는 방입니다';
     case 'version': return '두 사람의 게임 버전이 다릅니다 — 둘 다 새로고침한 뒤 다시 해 주세요';
-    case 'browser-incompatible': return '이 브라우저에서는 온라인 대전을 할 수 없습니다';
-    case 'timeout': case 'webrtc': case 'closed': return '상대와 연결하지 못했습니다 — 잠시 뒤 다시 하거나 다른 인터넷(와이파이 ↔ 데이터)으로 해 보세요';
+    case 'gone': return '방이 닫혔습니다 — 너무 오래 기다렸거나 방장이 방을 닫았습니다';
+    case 'timeout': case 'closed': return '연결하지 못했습니다 — 인터넷 연결을 확인하고 다시 해 주세요';
     case 'bye': return '상대가 나갔습니다';
     case 'lost': return '상대와 연결이 끊어졌습니다';
-    default: return '연결 중계 서버에 닿지 못했습니다 — 잠시 뒤 다시 해 주세요';
+    default: return '중계 서버에 닿지 못했습니다 — 인터넷 연결을 확인하고 잠시 뒤 다시 해 주세요';
   }
 }
 
@@ -373,7 +590,8 @@ const Net = {
   side: 'L',
   code: '',
   link: null,
-  peer: null,
+  peer: null,           // 방장: 방을 연 연결 (상대가 들어오면 link와 같은 것)
+  pending: null,        // 참가자: 아직 이어지지 않은 연결 (방장이 자리를 비워 기다리는 중 등)
   opp: null,            // 상대 { name, dojo, stance }
   meReady: false,
   oppReady: false,
@@ -401,8 +619,13 @@ const Net = {
     this.reset();
     const my = this.serial;
     Object.assign(this, { role: 'host', side: 'L', code: this.makeCode(), state: 'opening' });
-    PeerLink.host(this.code, (link) => { if (my === this.serial) this.attach(link); else link.close(); },
-      (e) => { if (my === this.serial) this.fail(e); })
+    const p = RelayLink.host(this.code, {
+      onJoin: (link) => { if (my === this.serial) this.attach(link); else link.close(); },
+      onError: (e) => { if (my === this.serial) this.fail(e); },
+      onStatus: (s) => { if (my === this.serial) this.reconnecting = s === 'reconnecting'; },
+    });
+    this.peer = p.link;   // 방이 열리기 전에 취소해도 바로 닫히게
+    p
       .then((peer) => {
         if (my !== this.serial) { peer.destroy(); return; }
         this.peer = peer;
@@ -418,8 +641,13 @@ const Net = {
     this.reset();
     const my = this.serial;
     Object.assign(this, { role: 'guest', side: 'R', code, state: 'joining' });
-    PeerLink.join(code)
-      .then((link) => { if (my === this.serial) this.attach(link); else link.close(); })
+    const p = RelayLink.join(code, {
+      onWait: (away) => { if (my === this.serial) this.hostAway = away; },     // 방장이 잠깐 다른 화면에 있음(away) — 돌아오면 이어짐
+      onStatus: (s) => { if (my === this.serial) this.reconnecting = s === 'reconnecting'; },
+    });
+    this.pending = p.link;   // 기다리다 취소하면 바로 닫아 자리를 비움
+    p
+      .then((link) => { if (my === this.serial) { this.pending = null; this.hostAway = false; this.attach(link); } else link.close(); })
       .catch((e) => { if (my === this.serial) this.fail(e); });
   },
   attach(link) {
@@ -427,17 +655,32 @@ const Net = {
     this.state = 'hello';
     link.onMessage = (m) => this.onMessage(m);
     link.onClose = () => this.lose({ type: 'lost' });
+    this.oppAway = !!link.peerAway;
+    link.onPeer = (away) => { this.oppAway = away; };   // 중계 서버가 알려 주는 상대 자리 비움
     this.send(Object.assign({ t: 'hello', proto: NET_PROTO, build: BUILD }, this.me()));
     this.ping();
     this.pingT = setInterval(() => this.ping(), 1000);
+    // 이어졌는데 상대 인사(이름·자세·버전)가 15초 안에 오지 않으면 그만둠 — 어느 쪽이든 다시 잇는 중이면 기다렸다가 이어진 뒤 5초 더
+    //  (15초: 상대 연결이 조용히 죽었을 때 서버가 자리 비움(away)을 알리는 데 10초쯤 걸림. 오래 끊긴 것은 연결 쪽 한도가 따로 끝냄)
+    let netWait = false;
+    const arm = (ms) => {
+      clearTimeout(this.helloT);
+      this.helloT = setTimeout(() => {
+        if (this.link !== link || this.state !== 'hello') return;
+        if (this.reconnecting || this.oppAway) { netWait = true; arm(1000); }
+        else if (netWait) { netWait = false; arm(5000); }
+        else this.fail({ type: 'timeout' });
+      }, ms);
+    };
+    arm(15000);
   },
   send(m) { if (this.link) this.link.send(m); },
-  ping() { this.send({ t: 'ping', at: performance.now() }); },
+  ping() { if (!this.reconnecting) this.send({ t: 'ping', at: performance.now() }); },   // 끊긴 동안 쌓아 두면 다시 이을 때 엉뚱한 값이 됨
   profile(m) {
     return {
       name: [...String(m.name || '상대')].slice(0, 8).join(''),
       dojo: [...String(m.dojo || '')].slice(0, 10).join(''),
-      stance: STANCES[m.stance] ? m.stance : 'chudan',
+      stance: netStance(m.stance),
     };
   },
   onMessage(m) {
@@ -446,6 +689,7 @@ const Net = {
       case 'hello':
         if (m.proto !== NET_PROTO || m.build !== BUILD) { this.send({ t: 'bye' }); this.fail({ type: 'version' }); return; }
         this.opp = this.profile(m);
+        clearTimeout(this.helloT);
         if (this.state === 'hello') this.state = 'ready';
         break;
       case 'prof': this.opp = this.profile(m); break;
@@ -453,18 +697,17 @@ const Net = {
       case 'start': if (this.role === 'guest' && this.state === 'ready') this.begin(m); break;
       case 'ping': this.send({ t: 'pong', at: m.at }); break;
       case 'pong': {
-        this.rtts.push(Math.max(0, performance.now() - m.at));
+        const d = performance.now() - m.at;
+        if (!(d >= 0 && d < 5000)) break;      // 끊겼다 이어지며 늦게 온 답은 왕복 시간이 아님
+        this.rtts.push(d);
         if (this.rtts.length > 7) this.rtts.shift();
         const sorted = this.rtts.slice().sort((a, b) => a - b);
         this.rtt = sorted[Math.floor(sorted.length / 2)];
         if (this.game) this.game.lag = Math.round(this.rtt / 2 / (1000 / 60));
         break;
       }
-      case 'away': this.oppAway = true; break;
-      case 'full': this.fail({ type: 'full' }); break;
       case 'bye': this.lose({ type: 'bye' }); break;
       case 'in': case 'h':
-        if (m.t === 'in') this.oppAway = false;
         if (this.game && m.g === this.game.g) this.game.receive(m);
         else if (m.g === this.g) this.queue.push(m);
         break;
@@ -480,7 +723,8 @@ const Net = {
   tryStart() {
     if (this.role !== 'host' || this.state !== 'ready' || !this.meReady || !this.oppReady) return;
     const D = clamp(Math.ceil(this.rtt / 2 / (1000 / 60)) + 2, 3, 12);
-    const m = { t: 'start', g: this.g + 1, seed: 1 + Math.floor(Math.random() * 2147483646), D };
+    // st: [백(방장), 청] 자세 — 준비 취소·자세 바꾸기와 엇갈려도 두 기기가 이 값으로 같은 선수를 만듦
+    const m = { t: 'start', g: this.g + 1, seed: 1 + Math.floor(Math.random() * 2147483646), D, st: [Game.stance, this.opp ? this.opp.stance : 'chudan'] };
     this.send(m);
     this.begin(m);
   },
@@ -488,8 +732,7 @@ const Net = {
     this.g = m.g;
     this.queue = this.queue.filter((q) => q.g === m.g);
     this.meReady = this.oppReady = false;
-    this.oppAway = false;
-    this.start = { g: m.g | 0, seed: m.seed >>> 0, D: clamp(m.D | 0, 1, 20) };
+    this.start = { g: m.g | 0, seed: m.seed >>> 0, D: clamp(m.D | 0, 1, 20), st: Array.isArray(m.st) ? [netStance(m.st[0]), netStance(m.st[1])] : null };
   },
   attachGame(ls) {
     this.game = ls;
@@ -511,21 +754,22 @@ const Net = {
   },
   close() {
     if (this.pingT) { clearInterval(this.pingT); this.pingT = null; }
+    clearTimeout(this.helloT);
     if (this.link) { const l = this.link; this.link = null; l.onClose = null; l.close(); }
     if (this.peer) { try { this.peer.destroy(); } catch (e) { /* */ } this.peer = null; }
+    if (this.pending) { this.pending.close(); this.pending = null; }
   },
   /* 나가기 — 상대에게 알리고 닫음 */
   leave() {
     if (this.link) {
-      this.send({ t: 'bye' });
-      const l = this.link, p = this.peer;   // 인사가 상대에게 닿도록 조금 뒤에 닫음
+      this.send({ t: 'bye' });   // 중계 서버는 보낸 차례대로 건네므로 바로 닫아도 인사가 먼저 감
+      const l = this.link, p = this.peer;
       this.link = null;
       this.peer = null;
       l.onClose = null;
-      setTimeout(() => {
-        l.close();
-        if (p) try { p.destroy(); } catch (e) { /* 이미 닫힘 */ }
-      }, 400);
+      l.onMessage = null;
+      l.close();
+      if (p) p.close();
     }
     this.reset();
   },
@@ -534,11 +778,16 @@ const Net = {
     this.close();
     Object.assign(this, {
       state: 'idle', role: '', code: '', opp: null, meReady: false, oppReady: false, oppAway: false,
-      error: '', rtt: 0, rtts: [], game: null, queue: [], start: null,
+      error: '', rtt: 0, rtts: [], game: null, queue: [], start: null, reconnecting: false, hostAway: false,
     });
   },
 };
-addEventListener('pagehide', () => { if (Net.link) Net.send({ t: 'bye' }); });
+// 페이지를 정말 떠날 때만 나감을 알림 — 뒤로 가기 저장(bfcache)이면 돌아올 수 있으니 그대로 (서버가 잠시 기다려 줌)
+addEventListener('pagehide', (e) => {
+  if (e && e.persisted) return;
+  if (Net.link) Net.send({ t: 'bye' });
+  for (const l of [Net.link, Net.peer, Net.pending]) if (l) l.close();
+});
 
 /* 온라인 전적 — 이 기기에서 친구와 겨룬 승·패 */
 const NetRecord = {
@@ -786,14 +1035,16 @@ const OnlineScene = {
       ctx.restore();
       [...Net.code].forEach((c, i) => brushText(ctx, c, cx + (i - 1.5) * 92, 350, 86, { color: COLORS.ink }));
       brushText(ctx, '친구에게 이 코드를 알려 주세요 — 들어오면 바로 준비 화면이 됩니다', cx, 434, 19, { weight: 'normal', color: '#4a3826' });
-      brushText(ctx, '상대를 기다리는 중' + netDots(this.t), cx, 466, 19, { weight: 'normal', color: '#7a5a3a' });
+      brushText(ctx, (Net.reconnecting ? '중계 서버에 다시 붙는 중' : '상대를 기다리는 중') + netDots(this.t), cx, 466, 19, { weight: 'normal', color: '#7a5a3a' });
     } else if (mode === 'error') {
       enso(ctx, cx, 330, 70, 0.22);
       textLines(ctx, Net.error, 760, 24).forEach((l, i, a) => brushText(ctx, l, cx, 330 - (a.length - 1) * 17 + i * 34, 24, { weight: 'normal' }));
     } else {
-      const text = mode === 'opening' ? '방을 여는 중' : mode === 'joining' ? `방 ${Net.code}에 들어가는 중` : '이어졌습니다 — 상대 정보를 받는 중';
+      const away = mode === 'joining' && Net.hostAway;
+      const text = mode === 'opening' ? '방을 여는 중' : mode === 'joining' && Net.reconnecting ? '중계 서버에 다시 붙는 중'
+        : away ? '방장이 잠깐 다른 화면에 있습니다' : mode === 'joining' ? `방 ${Net.code}에 들어가는 중` : '이어졌습니다 — 상대 정보를 받는 중';
       brushText(ctx, text + netDots(this.t), cx, 360, 28, { weight: 'normal' });
-      if (mode === 'joining') brushText(ctx, '처음 잇는 데는 몇 초 걸릴 수 있습니다', cx, 410, 18, { weight: 'normal', color: '#7a5a3a' });
+      if (away) brushText(ctx, '방장이 게임 화면으로 돌아오면 바로 이어집니다 — 이 화면을 켜 두세요', cx, 410, 18, { weight: 'normal', color: '#7a5a3a' });
     }
   },
   drawVersus(ctx) {
@@ -819,7 +1070,8 @@ const OnlineScene = {
     drawFighter(ctx, this.vsCam, this.fR);
     const hint = Net.meReady ? (Net.oppReady ? '곧 시작합니다' : '상대가 준비하기를 기다리는 중' + netDots(this.t)) : Net.oppReady ? '상대는 준비됐습니다 — 준비 완료를 누르면 시작' : '자세를 고르고 준비 완료를 누르세요';
     brushText(ctx, hint, 640, 526, 19, { weight: 'normal', color: '#4a3826', stroke: 'rgba(239,230,210,0.9)', strokeWidth: 5 });
-    if (Net.rtt) brushText(ctx, `연결 ${Math.round(Net.rtt)}ms`, CONFIG.W - 24, 700, 15, { align: 'right', weight: 'normal', color: '#7a6448' });
+    if (Net.reconnecting || Net.oppAway) brushText(ctx, Net.reconnecting ? '중계 서버에 다시 붙는 중' + netDots(this.t) : '상대가 잠깐 다른 화면에 있습니다', CONFIG.W - 24, 700, 15, { align: 'right', weight: 'normal', color: COLORS.red });
+    else if (Net.rtt) brushText(ctx, `연결 ${Math.round(Net.rtt)}ms`, CONFIG.W - 24, 700, 15, { align: 'right', weight: 'normal', color: '#7a6448' });
   },
 };
 
@@ -828,6 +1080,7 @@ const OnlineMatchScene = {
   enter(st) {
     const side = Net.side, me = Net.me(), op = Net.opp || { name: '상대', dojo: '', stance: 'chudan' };
     const L = side === 'L' ? me : op, R = side === 'L' ? op : me;
+    const sl = st.st ? st.st[0] : L.stance, sr = st.st ? st.st[1] : R.stance;   // 방장이 시작 신호에 정해 보낸 자세
     this.result = null;
     this.menu = false;
     this.armed = false;
@@ -838,8 +1091,8 @@ const OnlineMatchScene = {
       net: true,
       rng: netRng(st.seed),
       label: '온라인 대전',
-      left: { name: L.name, color: 'white', isPlayer: side === 'L', look: LOOKS.player, aff: L.dojo, stance: L.stance },
-      right: { name: R.name, color: 'blue', isPlayer: side === 'R', look: LOOKS.options[1], aff: R.dojo, stance: R.stance },
+      left: { name: L.name, color: 'white', isPlayer: side === 'L', look: LOOKS.player, aff: L.dojo, stance: sl },
+      right: { name: R.name, color: 'blue', isPlayer: side === 'R', look: LOOKS.options[1], aff: R.dojo, stance: sr },
       onEnd: (r) => { this.result = r; },
     });
     this.ls = new Lockstep({ match: this.match, side, delay: st.D, g: st.g, send: (m) => Net.send(m) });
@@ -888,7 +1141,7 @@ const OnlineMatchScene = {
     this.ls.tick();
   },
   out() { Net.leave(); Game.go(ModeScene); },
-  pause() { if (Net.link) Net.send({ t: 'away' }); },   // 온라인은 멈추지 않음 — 다른 화면으로 가면 상대에게 알림
+  pause() {},   // 온라인은 멈추지 않음 — 다른 화면으로 가면 중계 서버가 상대에게 알림 (상대 자리 비움은 서버 알림만 따름)
   click(x, y) {
     if (this.broken) { if (this.endButtons().some((b) => hitBtn(b, x, y))) this.out(); return; }
     if (this.menu) {
@@ -923,7 +1176,7 @@ const OnlineMatchScene = {
     }
     if (ls.waitT > 0.3) {
       // 상대 키가 오지 않음 — 오래 걸리면 오른쪽에 나가기 버튼
-      const text = Net.oppAway ? '상대가 다른 화면으로 갔습니다 — 기다리는 중' : '상대를 기다리는 중';
+      const text = Net.reconnecting ? '인터넷이 끊겨 다시 잇는 중' : Net.oppAway ? '상대가 다른 화면으로 갔습니다 — 기다리는 중' : '상대를 기다리는 중';
       const stuck = this.stuck && !this.menu, w = stuck ? 660 : 500;
       ctx.save();
       ctx.fillStyle = 'rgba(14,9,5,0.62)';
