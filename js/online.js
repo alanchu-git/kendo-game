@@ -2,10 +2,10 @@
 /*
  * 온라인 대전 — 친구와 방 코드(4자리)로 1대1. 작은 중계 서버(server/)를 거쳐 두 기기를 이음
  *
- *  맞춰 가기(lockstep) — 두 기기가 같은 시합을 똑같이 계산하고, 주고받는 것은 칸(1/60초)마다 누른 키뿐.
- *    내가 누른 키는 D칸 뒤에 쓰이도록 미리 보내고, 상대 키가 아직 안 온 칸에서는 기다림.
+ *  맞춰 가기 + 되감기(rollback) — 두 기기가 같은 시합을 똑같이 계산하고, 주고받는 것은 칸(1/60초)마다 누른 키뿐.
+ *    내가 누른 키는 D칸(보통 2칸 = 0.03초) 뒤에 쓰이도록 미리 보내고, 상대 키가 아직 안 온 칸은 '하던 대로'로 짐작해
+ *    먼저 계산함 — 상대와 멀어도 내 조작은 바로 반응함. 진짜 키가 짐작과 다르면 그 칸으로 되돌아가 다시 계산함.
  *    키가 그대로면 두 칸씩 모아 보냄 (바뀌면 바로) — 중계 서버로 가는 메시지 수를 줄임.
- *    D는 시작할 때 잰 왕복 시간으로 정함 (가까우면 3칸 = 0.05초).
  *  같은 계산 — 판정 난수는 두 기기가 같은 씨앗을 씀. sin·cos·pow 같은 함수는 브라우저마다 끝자리가
  *    다를 수 있어, 시합을 한 칸 계산하는 동안만 사칙연산으로 만든 함수(DetMath)로 바꿔 씀.
  *    1초마다 시합 상태를 줄인 값(해시)을 주고받아 어긋나면 알림.
@@ -134,7 +134,88 @@ function unpackInput(b) {
   return o;
 }
 
-/* 맞춰 가기 — 시합 하나. side는 내 자리('L' 방 만든 쪽 · 'R' 들어온 쪽), send는 상대에게 보내기 */
+/* 되감기용 저장 — roots에서 닿는 객체마다 자기 속성을 얕게 복사해 둠. 되돌릴 때 같은 객체에 값을 다시 넣으므로
+ *  객체끼리 가리키는 관계가 그대로 맞고, 저장한 뒤에 새로 생긴 객체는 아무도 가리키지 않게 되어 버려짐.
+ *  설정 표(CONFIG·LOOKS·POSES …)와 거기서 닿는 객체는 시합 중에 바뀌지 않으므로 건너뜀 (얼린 객체도) */
+let NET_FIXED = null;
+function netFixed() {
+  if (NET_FIXED) return NET_FIXED;
+  NET_FIXED = new Set();
+  const stack = [CONFIG, CALLS, SIDE, TARGETS, ATTACKS, TSUKI, KOTEMEN, KAESHI, OPENNESS, TARGET_AT, STANCES, STANCE_ATTACKS,
+    COLORS, LOOKS, BASE_POSE, STAND, SONKYO, POSES, GUARD_POSE, NITO_HAND, NITO_EXTRA, MOTIONS];
+  while (stack.length) {
+    const o = stack.pop();
+    if (!o || (typeof o !== 'object' && typeof o !== 'function') || NET_FIXED.has(o)) continue;
+    NET_FIXED.add(o);
+    for (const k of Object.keys(o)) stack.push(o[k]);
+  }
+  return NET_FIXED;
+}
+function netSave(roots) {
+  const fixed = netFixed(), seen = new Set(), out = [], stack = roots.slice();
+  while (stack.length) {
+    const o = stack.pop();
+    if (o === null || (typeof o !== 'object' && typeof o !== 'function') || seen.has(o) || fixed.has(o)) continue;
+    seen.add(o);
+    if (Object.isFrozen(o)) continue;
+    if (Array.isArray(o)) {
+      const c = o.slice();
+      out.push(o, 0, c);
+      for (let i = 0; i < c.length; i++) stack.push(c[i]);
+    } else if (o instanceof Map) {
+      const c = Array.from(o);
+      out.push(o, 1, c);
+      for (const [k, v] of c) stack.push(k, v);
+    } else if (o instanceof Set) {
+      const c = Array.from(o);
+      out.push(o, 2, c);
+      for (const v of c) stack.push(v);
+    } else {
+      const ks = Object.keys(o), vs = new Array(ks.length);
+      for (let i = 0; i < ks.length; i++) { vs[i] = o[ks[i]]; stack.push(vs[i]); }
+      out.push(o, ks, vs);
+    }
+  }
+  return out;
+}
+function netLoad(s) {
+  for (let i = 0; i < s.length; i += 3) {
+    const o = s[i], k = s[i + 1], v = s[i + 2];
+    if (k === 0) { o.length = v.length; for (let j = 0; j < v.length; j++) o[j] = v[j]; }
+    else if (k === 1) { o.clear(); for (const [a, b] of v) o.set(a, b); }
+    else if (k === 2) { o.clear(); for (const a of v) o.add(a); }
+    else {
+      for (let j = 0; j < k.length; j++) o[k[j]] = v[j];
+      if (Object.keys(o).length !== k.length) { const keep = new Set(k); for (const key of Object.keys(o)) if (!keep.has(key)) delete o[key]; }
+    }
+  }
+}
+
+/* 되감아 같은 칸을 다시 계산할 때 소리 — 그 칸에서 이미 낸 소리는 다시 내지 않고, 새로 생긴 소리만 냄 (조금 늦게) */
+let netSndPass = null, NET_SND = null;
+function netSndHooks() {
+  if (NET_SND) return NET_SND;
+  const fx = Sound.fx, jingle = Sound.jingle, duck = Sound.duck, wrap = {};
+  const pass = (k) => !netSndPass || netSndPass(k);
+  for (const k of Object.keys(fx)) wrap[k] = (...a) => { if (pass('fx.' + k)) fx[k](...a); };
+  NET_SND = {
+    on: { fx: wrap, jingle: (n) => { if (pass('jingle.' + n)) jingle(n); }, duck: (...a) => { if (pass('duck')) duck(...a); } },
+    off: { fx, jingle, duck },
+  };
+  return NET_SND;
+}
+
+/* 맞춰 가기 + 되감기 — 시합 하나. side는 내 자리('L' 방 만든 쪽 · 'R' 들어온 쪽), send는 상대에게 보내기.
+ *  두 기기는 칸(1/60초)마다 누른 키만 주고받고 같은 시합을 똑같이 계산함. 내 키는 D칸(보통 2칸) 뒤에 쓰이게 보내고,
+ *  상대 키가 아직 안 온 칸은 '하던 대로'(누르고 있던 키는 그대로, 치기는 안 함)로 짐작해 먼저 계산함 — 그래서 상대와
+ *  멀어도 내 조작은 바로 반응함. 진짜 키가 와서 짐작과 다르면 저장해 둔 그 칸으로 되돌아가 지금까지 다시 계산함(되감기).
+ *  짐작으로 NET_AHEAD칸 넘게 앞서지는 않음 (그보다 멀면 상대 키를 기다림). 시합 끝·해시는 두 사람 키가 다 온(확정된) 칸으로만.
+ *  두 기기가 비슷한 칸에 있어야 되감는 칸이 적음 — 서로 '내가 앞선 칸 수'를 키와 함께 보내고, 그 차이로 앞선 쪽만 가끔 한 칸 쉼
+ *  (한쪽 짐작만 보면 연결이 흔들릴 때 둘 다 자기가 앞섰다고 여겨 함께 쉬느라 시합이 느려짐) */
+const NET_AHEAD = 15;
+/* 내 키를 쓰는 칸 — 보통 2칸(0.03초). 아주 멀거나 많이 흔들리는 연결이면 늘려서 짐작으로 앞서 가는 칸이 NET_AHEAD를 넘지 않게.
+ *  hi는 느린 편의 두 사람 왕복 시간(ms) */
+function netDelay(hi) { return clamp(Math.ceil(hi / 2 / (1000 / 60)) + 3 - NET_AHEAD, 2, 10); }
 class Lockstep {
   constructor(o) {
     this.m = o.match;
@@ -144,19 +225,32 @@ class Lockstep {
     this.g = o.g || 0;                // 몇 번째 시합인지 — 지난 시합의 늦게 온 키를 버림
     this.send = o.send;
     this.frame = 0;                   // 다음에 계산할 칸
-    this.inp = { L: new Map(), R: new Map() };
+    this.inp = { L: new Map(), R: new Map() };   // 진짜 키 — 내 것은 정한 것, 상대 것은 받은 것
     for (let f = 0; f < this.D; f++) { this.inp.L.set(f, 0); this.inp.R.set(f, 0); }
     this.nextLocal = this.D;          // 내 키를 다음에 채울 칸
     this.press = 0;
     this.held = 0;
     this.latch = { L: false, R: false };
     this.latchPhase = '';
+    this.doneAt = -1;                 // 시합이 끝난 칸 (되감으면 바뀔 수 있음)
+    this.confirmed = this.D;          // 상대 키를 아직 모르는 첫 칸 — 이보다 앞 칸은 다시 계산할 일이 없음
     this.lastRemote = this.D - 1;     // 상대 키를 받은 마지막 칸
+    this.guess = 0;                   // 상대 키 짐작 — 마지막으로 받은 키에서 누르고 있던 것만
+    this.used = new Map();            // 칸마다 계산에 쓴 상대 키 (짐작이었으면 짐작한 값)
+    this.snaps = new Map();           // 칸마다 그 칸을 계산하기 전 상태
+    this.sounds = new Map();          // 칸마다 낸 소리
+    this.tent = new Map();            // 아직 확정 안 된 칸의 해시
+    this.rollTo = -1;                 // 짐작이 틀린 가장 이른 칸 (없으면 -1)
     this.lag = 0;                     // 한쪽으로 가는 데 걸리는 칸 수 (왕복 시간의 반)
+    this.adv = 0;                     // 내가 앞선 칸 수 (고르게 한 값) · 상대가 알려 온 자기 앞선 칸 수
+    this.theirAdv = 0;
     this.rest = 0;
     this.waitT = 0;                   // 상대 키를 기다린 시간(초)
-    this.waits = 0;                   // 기다린 칸 수 · 일부러 쉰 칸 수 (시험용)
+    this.waits = 0;                   // 시험용 — 기다린 칸 · 일부러 쉰 칸 · 되감은 횟수 · 다시 계산한 칸 · 가장 깊이 되감은 칸
     this.rests = 0;
+    this.rolls = 0;
+    this.rolled = 0;
+    this.deepest = 0;
     this.mine = new Map();
     this.theirs = new Map();
     this.desync = -1;                 // 어긋난 칸 (없으면 -1)
@@ -174,11 +268,20 @@ class Lockstep {
     if (msg.t === 'in') {
       const bs = Array.isArray(msg.b) ? msg.b : [msg.b], f = msg.f;
       // 묶음은 1~8칸, 칸 번호는 정수이고 지금 칸 근처만 — 이상한 메시지가 '받은 칸'(속도 조절)을 앞당기거나 표를 부풀리지 않게
-      //  (두 기기는 서로의 키 없이는 못 나아가서 2D칸 넘게 벌어지지 않음 — 넉넉히 잡음)
       if (!bs.length || bs.length > 8 || !Number.isSafeInteger(f) || f < this.frame - 120 || f > this.frame + 600) return;
       for (const v of bs) if (!Number.isInteger(v) || v < 0 || v > NET_ALL) return;   // 키 값이 하나라도 이상하면 묶음 전체를 버림 (반만 넣지 않게)
-      for (let i = 0; i < bs.length; i++) this.inp[this.other].set(f - bs.length + 1 + i, bs[i]);
+      const q = this.inp[this.other], c0 = this.confirmed;
+      for (let i = 0; i < bs.length; i++) {
+        const F = f - bs.length + 1 + i;
+        if (F < this.confirmed || q.has(F)) continue;   // 이미 받은 칸
+        q.set(F, bs[i]);
+        // 이미 짐작으로 계산한 칸인데 짐작과 다름 → 다음 칸 계산 때 거기로 되감음
+        if (F < this.frame && this.used.get(F) !== bs[i] && (this.rollTo < 0 || F < this.rollTo)) this.rollTo = F;
+      }
       if (f > this.lastRemote) this.lastRemote = f;
+      if (Number.isInteger(msg.a) && Math.abs(msg.a) <= 400) this.theirAdv = msg.a / 4;
+      while (q.has(this.confirmed)) this.confirmed++;
+      if (this.confirmed > c0) this.guess = q.get(this.confirmed - 1) & ~NET_PRESS;
     } else if (msg.t === 'h') {
       this.theirs.set(msg.f, msg.h);
       this.checkHash(msg.f);
@@ -186,16 +289,27 @@ class Lockstep {
   }
   /* 상대가 지금 몇 칸째쯤인지에 견줘 내가 앞선 칸 수 */
   advantage() { return this.frame - (this.lastRemote - this.D + 1 + this.lag); }
-  /* 화면 한 칸마다 — 상대 키가 와 있으면 시합을 한 칸 계산. 계산했으면 true */
+  /* 시합이 끝났고, 끝난 칸까지 두 사람 키가 다 와서 더 바뀌지 않음 (해시가 어긋난 시합은 결과로 치지 않음) */
+  get final() { return this.m.done && this.doneAt >= 0 && this.doneAt < this.confirmed && this.rollTo < 0 && this.desync < 0; }
+  /* 화면 한 칸마다 — 짐작이 틀렸으면 되감고, 시합을 한 칸 새로 계산. 새로 계산했으면 true */
   tick() {
-    if (this.m.done || this.desync >= 0) { this.flush(); return false; }
-    // 상대보다 2칸 넘게 앞서 있으면 가끔 한 칸 쉼 — 둘이 비슷한 칸에 있어야 늦게 온 키 때문에 멈추는 일이 적음
+    if (this.desync >= 0) { this.flush(); return false; }
+    if (this.rollTo >= 0) this.rollback();
+    this.settle();
+    if (this.m.done) {                 // 끝남 — 짐작으로 끝났으면 상대 키가 다 올 때까지 기다림 (되감겨 다시 이어질 수도 있음)
+      if (!this.final) this.waitT += CONFIG.STEP;
+      this.flush();
+      return false;
+    }
+    // 앞선 정도를 견줘 내가 한 칸 넘게 앞서 있으면 가끔 한 칸 쉼 (두 값의 차이는 앞선 칸 수의 두 배쯤)
+    this.adv += (this.advantage() - this.adv) * 0.1;
     if (this.rest > 0) this.rest--;
-    else if (this.advantage() >= 2) { this.rest = 8; this.rests++; this.flush(); return false; }
-    if (!this.inp[this.other].has(this.frame)) { this.waitT += CONFIG.STEP; this.waits++; this.flush(); return false; }
+    else if (this.adv - this.theirAdv >= 2) { this.rest = 10; this.rests++; this.flush(); return false; }
+    if (this.frame - this.confirmed >= NET_AHEAD) { this.waitT += CONFIG.STEP; this.waits++; this.flush(); return false; }
     this.waitT = 0;
     if (this.nextLocal <= this.frame + this.D) this.commit();
-    this.step();
+    this.step(this.frame);
+    this.settle();
     if (this.m.done) this.flush();   // 끝난 칸의 키도 상대에게 가야 상대도 끝남
     return true;
   }
@@ -204,7 +318,7 @@ class Lockstep {
     this.press = 0;
     this.inp[this.side].set(f, b);
     // 보내는 횟수를 줄임 — 키가 바뀌면 바로, 그대로면 두 칸씩 모아 보냄 (중계 서버 요금이 메시지 수로 매겨짐)
-    //  모아 둔 채 이 칸을 못 넘기면(상대를 기다림·쉼·끝) tick이 바로 보냄 — 서로 상대의 남은 키를 기다리며 멈추지 않게
+    //  모아 둔 채 이 칸을 못 넘기면(기다림·쉼·끝) tick이 바로 보냄 — 서로 상대의 남은 키를 기다리며 멈추지 않게
     this.outB.push(b);
     this.outF = f;
     if (this.outB.length >= 2 || b !== this.lastB) this.flush();
@@ -212,14 +326,47 @@ class Lockstep {
   }
   flush() {
     if (!this.outB.length) return;
-    this.send({ t: 'in', g: this.g, f: this.outF, b: this.outB });
+    this.send({ t: 'in', g: this.g, f: this.outF, b: this.outB, a: Math.round(this.adv * 4) });
     this.outB = [];
   }
-  step() {
-    const m = this.m, F = this.frame;
-    const bL = this.inp.L.get(F), bR = this.inp.R.get(F);
-    this.inp.L.delete(F);
-    this.inp.R.delete(F);
+  /* 짐작이 틀린 칸으로 되돌아가 지금 칸까지 다시 계산 */
+  rollback() {
+    const F0 = this.rollTo, end = this.frame, s = this.snaps.get(F0);
+    this.rollTo = -1;
+    if (!s) { this.desync = F0; return; }   // 저장이 없음 — 있으면 안 되는 일. 어긋남으로 멈춤
+    this.load(s);
+    this.frame = F0;
+    while (this.frame < end && !this.m.done) this.step(this.frame);
+    for (let F = this.frame; F < end; F++) { this.snaps.delete(F); this.used.delete(F); this.tent.delete(F + 1); }   // 일찍 끝나 안 간 칸 (낸 소리 기록은 남김 — 다시 그 칸을 지나가도 또 안 나게)
+    this.rolls++;
+    this.rolled += this.frame - F0;
+    this.deepest = Math.max(this.deepest, end - F0);
+  }
+  save() { return { s: netSave([this.m, this.latch]), latchPhase: this.latchPhase, doneAt: this.doneAt }; }
+  load(x) { netLoad(x.s); this.latchPhase = x.latchPhase; this.doneAt = x.doneAt; }
+  /* 확정된 칸 정리 — 해시를 보내고, 다시 계산할 일이 없는 칸의 저장을 지움 */
+  settle() {
+    for (const [F, h] of this.tent) {
+      if (F > this.confirmed) continue;   // 칸 F의 상태는 F-1칸까지의 키로 정해짐
+      this.tent.delete(F);
+      this.mine.set(F, h);
+      this.send({ t: 'h', g: this.g, f: F, h });
+      this.checkHash(F);
+    }
+    // 확정됐고 이미 계산한 칸만 — 멈칫한 사이 상대 키가 먼저 많이 와서 확정이 앞서 있으면, 아직 계산 안 한 칸의 키는 남겨 둠
+    const c = Math.min(this.confirmed, this.frame);
+    for (const map of [this.snaps, this.used, this.sounds, this.inp.L, this.inp.R]) for (const F of map.keys()) { if (F >= c) break; map.delete(F); }
+  }
+  step(F) {
+    const m = this.m;
+    // 되감을 수 있는 칸만 저장 — 상대 키가 이미 온 칸(F < confirmed)은 짐작이 없어 되돌아올 일이 없음
+    //  (가까운 연결이거나 밀린 키로 여러 칸을 한꺼번에 계산할 때 칸마다 시합 전체를 훑지 않게)
+    if (F >= this.confirmed) this.snaps.set(F, this.save());
+    const mine = this.inp[this.side].get(F);
+    let theirs = this.inp[this.other].get(F);
+    if (theirs === undefined) theirs = this.guess;
+    this.used.set(F, theirs);
+    const bL = this.side === 'L' ? mine : theirs, bR = this.side === 'L' ? theirs : mine;
     // 례·발도·끝 인사 건너뛰기는 두 사람이 모두 눌렀을 때 (한 사람만 누르면 그대로 봄)
     if (m.phase !== this.latchPhase) { this.latchPhase = m.phase; this.latch.L = this.latch.R = false; m.netSkip = false; }
     if (m.phase === 'intro' || m.phase === 'end') {
@@ -229,18 +376,30 @@ class Lockstep {
     }
     m.left.netIn = unpackInput(bL);
     m.right.netIn = unpackInput(bR);
-    detStep(() => {
-      if (bL & NET_QUIT) m.netForfeit(m.left);
-      if (bR & NET_QUIT) m.netForfeit(m.right);
-      if (!m.done) m.update(CONFIG.STEP);
-    });
-    this.frame = F + 1;
-    if (this.frame % 60 === 0) {
-      const h = this.hash();
-      this.mine.set(this.frame, h);
-      this.send({ t: 'h', g: this.g, f: this.frame, h });
-      this.checkHash(this.frame);
+    // 소리 — 이 칸에서 지금까지 실제로 낸 소리(played)를 모아 두고, 다시 계산할 때는 그보다 많이 나온 것만 냄.
+    //  (덮어쓰면, 첫 되감기에서 사라졌다가 다음 되감기에서 다시 생긴 소리가 또 남)
+    const H = netSndHooks(), played = this.sounds.get(F) || [], left = played.slice();
+    netSndPass = (k) => {
+      const i = left.indexOf(k);
+      if (i >= 0) { left.splice(i, 1); return false; }
+      played.push(k);
+      return true;
+    };
+    Object.assign(Sound, H.on);
+    try {
+      detStep(() => {
+        if (bL & NET_QUIT) m.netForfeit(m.left);
+        if (bR & NET_QUIT) m.netForfeit(m.right);
+        if (!m.done) m.update(CONFIG.STEP);
+      });
+    } finally {
+      Object.assign(Sound, H.off);
+      netSndPass = null;
     }
+    this.sounds.set(F, played);
+    if (m.done && this.doneAt < 0) this.doneAt = F;
+    this.frame = F + 1;
+    if (this.frame % 60 === 0) this.tent.set(this.frame, this.hash());
   }
   checkHash(f) {
     if (!this.mine.has(f) || !this.theirs.has(f)) return;
@@ -263,10 +422,10 @@ class Lockstep {
   }
 }
 
-/* 두 기기가 같은 순서로 뽑는 판정 난수 — 몇 번 뽑았는지(n)도 해시에 넣음 */
+/* 두 기기가 같은 순서로 뽑는 판정 난수 — 몇 번 뽑았는지(n)도 해시에 넣음. 상태(s·n)를 함수에 붙여 두어 되감기 저장에 들어감 */
 function netRng(seed) {
-  const base = seeded(seed);
-  const rng = () => { rng.n++; return base(); };
+  const rng = () => { rng.n++; rng.s = (rng.s * 1664525 + 1013904223) >>> 0; return rng.s / 4294967296; };
+  rng.s = seed >>> 0;
   rng.n = 0;
   return rng;
 }
@@ -566,7 +725,7 @@ class RelayLink {
 }
 
 // ── 온라인 진행 — 방 열기·들어가기, 인사(이름·자세·버전), 준비, 시작 신호, 왕복 시간 ──
-const NET_PROTO = 1;
+const NET_PROTO = 2;   // 2 — 되감기 (내 키는 2칸 뒤, 상대 키는 짐작했다가 고침)
 const ROOM_CHARS = 'ACDEFHJKLMNPQRTUVWXY34679';   // 헷갈리는 글자(0·O·1·I·B·8·S·5·G·2·Z)는 뺌
 /* 상대가 보낸 자세 — STANCES에 직접 있는 이름만 받고 그 밖은 중단 */
 function netStance(s) { return typeof s === 'string' && Object.prototype.hasOwnProperty.call(STANCES, s) ? s : 'chudan'; }
@@ -722,7 +881,8 @@ const Net = {
   /* 방 만든 쪽이 둘 다 준비된 것을 보면 씨앗·기다림 칸 수를 정해 시작 신호를 보냄 */
   tryStart() {
     if (this.role !== 'host' || this.state !== 'ready' || !this.meReady || !this.oppReady) return;
-    const D = clamp(Math.ceil(this.rtt / 2 / (1000 / 60)) + 2, 3, 12);
+    const hi = this.rtts.slice().sort((a, b) => a - b)[Math.min(this.rtts.length - 1, 5)] || this.rtt;   // 최근 7번 중 느린 편
+    const D = netDelay(hi);
     // st: [백(방장), 청] 자세 — 준비 취소·자세 바꾸기와 엇갈려도 두 기기가 이 값으로 같은 선수를 만듦
     const m = { t: 'start', g: this.g + 1, seed: 1 + Math.floor(Math.random() * 2147483646), D, st: [Game.stance, this.opp ? this.opp.stance : 'chudan'] };
     this.send(m);
@@ -1119,7 +1279,7 @@ const OnlineMatchScene = {
   waitButton: { id: 'leave', x: 832, y: 155, w: 122, h: 40, label: '나가기', primary: true, size: 20 },
   update(dt) {
     this.t += dt;
-    if (this.result) {
+    if (this.result && this.ls.final) {   // 짐작으로 끝난 것이면 상대 키가 다 와서 확정될 때까지 (되감겨 다시 이어질 수 있음)
       NetRecord.add(this.result);
       Game.go(OnlineResultScene, this.result);
       return;

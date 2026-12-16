@@ -6,7 +6,8 @@
  *   node tools/sim.js skills 8    중단 대 중단·상단·이도류, 실력별로 시합 8번씩: 찌름·손목머리를 얼마나 쓰고 맞히는지
  *   node tools/sim.js guard 6     플레이어가 가만히 / Space로 막기만 / 막고 받아치기 / 막고 받아허리 / 받아허리 할 때 NPC가 어떻게 뚫는지
  *   node tools/sim.js stances 10  같은 실력 NPC끼리 자세(중단·상단·이도류)만 바꿔 시합 10번씩: 자세 사이 균형
- *   node tools/sim.js online 20 4 3 온라인 맞춰 가기 — 두 기기를 4칸 늦고 3칸 흔들리는 가짜 연결로 이어 20시합: 칸마다 같은지, 기다린 칸, 어긋남 알아채기
+ *   node tools/sim.js online 20 4 3 온라인 맞춰 가기·되감기 — 두 기기를 4칸 늦고 3칸 흔들리는 가짜 연결로 이어 20시합: 되감은 뒤의 상태가 진짜 키로
+ *                                 처음부터 다시 계산한 것과 칸마다 같은지, 두 기기 상태가 칸마다 같은지, 기다린 칸, 되감은 칸, 어긋남 알아채기
  *   node tools/sim.js relay 6       중계 서버를 거친 온라인 — 내 컴퓨터 중계를 띄워 진짜 연결로 6시합, 중간에 끊김·답 멈춤을 일으켜도 같은지 + 방 규칙
  *   node tools/sim.js activity 30 단체전 NPC끼리 시합(3분) 회전마다 30번씩: 1분에 몇 번 치는지, 안 치고 겨누기만 한 가장 긴 시간, 비김, 대표전(세 시합씩 묶어)
  */
@@ -87,6 +88,111 @@ function report(level, style, n, playerLevel, pStance = 'chudan', nStance = 'chu
   console.log('   scored vs', JSON.stringify(agg.keys));
   for (const w in agg.why) console.log('   why', w, JSON.stringify(agg.why[w]));
 }
+`);
+
+// ── 온라인 시험 도구 (online·relay) — 칸마다 상태 지문(되감으면 덮어씀)과 확정된 키를 적어 두고, 시합이 끝나면
+//    그 키로 처음부터 짐작 없이 다시 계산한 것과 칸마다 같은지 봄. 지문은 시합에서 닿는 객체 전부(설정 표는 이름으로)
+if (mode === 'online' || mode === 'relay') vm.runInThisContext(`
+  const NET_TABLES = { CONFIG, CALLS, SIDE, TARGETS, ATTACKS, TSUKI, KOTEMEN, KAESHI, OPENNESS, TARGET_AT, STANCES, STANCE_ATTACKS,
+    COLORS, LOOKS, BASE_POSE, STAND, SONKYO, POSES, GUARD_POSE, NITO_HAND, NITO_EXTRA, MOTIONS };
+  let FIXED_NAME = null;
+  function fixedName(o) {
+    if (!FIXED_NAME) {
+      FIXED_NAME = new Map();
+      const q = Object.keys(NET_TABLES).map((k) => [NET_TABLES[k], k]);
+      while (q.length) {
+        const [o2, path] = q.shift();
+        if (!o2 || (typeof o2 !== 'object' && typeof o2 !== 'function') || FIXED_NAME.has(o2)) continue;
+        FIXED_NAME.set(o2, path);
+        for (const k of Object.keys(o2).sort()) q.push([o2[k], path + '.' + k]);
+      }
+    }
+    return FIXED_NAME.get(o) || '?';
+  }
+  // 보기만 하는 무작위 값은 뺌 — 먹물 방울(개수·움직임 모두 Math.random), 화면 흔들림. 칼자국은 모양(seed)만 빼고 견줌
+  const PRINT_SKIP = { inks: 1, sx: 1, sy: 1 };
+  // 두 기기를 견줄 때만 빼는 값 — 기기마다 원래 다름: 내 선수 표시(isPlayer·player), 나에게만 띄우는 알림(denied·texts)
+  const PRINT_LOCAL = { isPlayer: 1, player: 1, denied: 1, texts: 1 };
+  function netPrintStr(ls, shared) {
+    const fixed = netFixed(), ids = new Map(), out = [], slash = new Set(ls.m.slashes);
+    const go = (v) => {
+      const t = typeof v;
+      if (v === null || t === 'undefined') { out.push(String(v)); return; }
+      if (t === 'number' || t === 'boolean') { out.push(String(v)); return; }
+      if (t === 'string') { out.push(JSON.stringify(v)); return; }
+      if (t !== 'object' && t !== 'function') { out.push('?' + t); return; }
+      if (fixed.has(v)) { out.push('#' + fixedName(v)); return; }
+      if (ids.has(v)) { out.push('@' + ids.get(v)); return; }
+      ids.set(v, ids.size);
+      if (Array.isArray(v)) { out.push('['); for (const x of v) go(x); out.push(']'); return; }
+      if (v instanceof Map) { out.push('M['); for (const [k, x] of v) { go(k); go(x); } out.push(']'); return; }
+      if (v instanceof Set) { out.push('S['); for (const x of v) go(x); out.push(']'); return; }
+      out.push((t === 'function' ? 'fn' : (v.constructor && v.constructor.name) || '') + '{');
+      for (const k of Object.keys(v).sort()) { if (PRINT_SKIP[k] || (shared && PRINT_LOCAL[k]) || (k === 'seed' && slash.has(v))) continue; out.push(k + ':'); go(v[k]); }
+      out.push('}');
+    };
+    go([ls.m, ls.latch, ls.latchPhase, ls.doneAt]);
+    return out.join(' ');
+  }
+  function netPrint(ls, shared) {
+    const s = netPrintStr(ls, shared);
+    let a = 0x811c9dc5, b = 0x9747b28c;
+    for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = Math.imul(a ^ c, 0x01000193); b = Math.imul(b ^ c, 0x5bd1e995); b ^= b >>> 15; }
+    return (a >>> 0).toString(36) + '.' + (b >>> 0).toString(36);
+  }
+  function netOpts(side, sl, sr, seed, onEnd) {
+    return { net: true, rng: netRng(seed), label: '시험', onEnd,
+      left: { name: 'A', color: 'white', isPlayer: side === 'L', look: LOOKS.player, aff: 'a', stance: sl },
+      right: { name: 'B', color: 'blue', isPlayer: side === 'R', look: LOOKS.options[1], aff: 'b', stance: sr } };
+  }
+  /* c.ls에 기록을 붙임 — c.trace(칸 → 지문), c.keys(L·R 칸 → 확정된 키) */
+  function netTrack(c) {
+    const ls = c.ls, step0 = ls.step.bind(ls), commit0 = ls.commit.bind(ls), recv0 = ls.receive.bind(ls);
+    c.trace = new Map();
+    c.keys = { L: new Map(ls.inp.L), R: new Map(ls.inp.R) };
+    ls.step = (F) => { step0(F); c.trace.set(F + 1, netPrint(ls)); };
+    ls.commit = () => { commit0(); const F = ls.nextLocal - 1; c.keys[ls.side].set(F, ls.inp[ls.side].get(F)); };
+    ls.receive = (msg) => {
+      recv0(msg);
+      if (msg && msg.t === 'in' && msg.g === ls.g && Array.isArray(msg.b)) {
+        for (let i = 0; i < msg.b.length; i++) { const F = msg.f - msg.b.length + 1 + i; if (ls.inp[ls.other].has(F) && !c.keys[ls.other].has(F)) c.keys[ls.other].set(F, ls.inp[ls.other].get(F)); }
+      }
+    };
+  }
+  /* 확정된 키로 처음부터 짐작 없이 다시 계산해 c.trace와 칸마다 견줌 — 처음 다른 칸(없으면 -1).
+   *  두 기기를 견줄 지문(기기마다 원래 다른 값은 뺌)도 칸마다 c.shared에 남김 — 이 계산이 c.trace와 같으니 실제 기기의 칸마다 상태와 같음 */
+  function netReplay(c, D, sl, sr, seed) {
+    const m = new Match(netOpts(c.side, sl, sr, seed, () => {}));
+    const ls = new Lockstep({ match: m, side: c.side, delay: D, g: 1, send() {} });
+    const end = c.ls.doneAt;
+    c.shared = new Map();
+    if (end < 0) return { diff: 0, why: '안 끝남' };
+    for (let F = 0; F <= end; F++) {
+      for (const sd of ['L', 'R']) { if (!c.keys[sd].has(F)) return { diff: F, why: sd + ' 키 없음' }; ls.inp[sd].set(F, c.keys[sd].get(F)); }
+      ls.step(F);
+      ls.snaps.clear(); ls.sounds.clear(); ls.used.clear();
+      if (netPrint(ls) !== c.trace.get(F + 1)) return { diff: F + 1, why: '상태 다름' };
+      c.shared.set(F + 1, netPrint(ls, true));
+    }
+    if (ls.doneAt !== end) return { diff: end, why: '끝난 칸 다름 ' + ls.doneAt + '/' + end };
+    return { diff: -1 };
+  }
+  /* 두 기기가 확정한 키가 같은지 (끝난 칸까지) */
+  function netSameKeys(A, B) {
+    const end = Math.min(A.ls.doneAt, B.ls.doneAt);
+    for (let F = 0; F <= end; F++) for (const sd of ['L', 'R']) if (A.keys[sd].get(F) !== B.keys[sd].get(F)) return F;
+    return -1;
+  }
+  /* 두 기기의 확정된 상태가 칸마다 같은지 (netReplay 뒤에, 끝난 칸까지) — 처음 다른 칸(없으면 -1).
+   *  60칸마다 보내는 해시는 상태 일부만 보니, 한쪽 기기에서만 달라지는 계산을 여기서 칸마다 통째로 견줌 */
+  function netSameState(A, B) {
+    if (!A.shared || !B.shared) return 0;
+    const end = Math.min(A.ls.doneAt, B.ls.doneAt) + 1;
+    for (let F = 1; F <= end; F++) if (A.shared.get(F) === undefined || A.shared.get(F) !== B.shared.get(F)) return F;
+    return -1;
+  }
+  const NET_FIXED_PRINT0 = JSON.stringify(NET_TABLES, (k, v) => (typeof v === 'function' ? 'fn' : v));
+  function netTablesSame() { return JSON.stringify(NET_TABLES, (k, v) => (typeof v === 'function' ? 'fn' : v)) === NET_FIXED_PRINT0; }
 `);
 
 if (mode === 'matches') {
@@ -223,7 +329,8 @@ if (mode === 'matches') {
 } else if (mode === 'online') {
   // 온라인 맞춰 가기 — 두 기기(시합 둘)를 늦고 흔들리는 가짜 연결로 잇고, 간단한 봇이 각자 키를 누름.
   // B 기기는 Math.random과 정확하지 않은 Math 함수(sin·log2 …)를 일부러 끝자리만 틀리게 해서
-  // 시합 계산이 그런 데 기대지 않는지 봄. 칸마다 두 기기의 상태 해시가 같아야 함
+  // 시합 계산이 그런 데 기대지 않는지 봄. 되감은 상태가 진짜 키로 다시 계산한 것과 칸마다 같아야 하고,
+  // 두 기기의 확정된 상태도 칸마다 통째로 같아야 함 (기기마다 원래 다른 화면용 값만 빼고)
   const lat = parseFloat(process.argv[4] || '4'), jit = parseFloat(process.argv[5] || '3');
   vm.runInThisContext(`
     const N = ${N}, lat = ${lat}, jit = ${jit};
@@ -279,46 +386,46 @@ if (mode === 'matches') {
 
     let wire, lastAt;
     function client(k, side, D, sl, sr, seed) {
-      const c = { side, result: null, hashes: [], stalls: 0, ticks: 0, bot: { t: 0, plan: 'wait', km: 0 }, skipAt: 0.5 + T() * 6, quitAt: -1, quitSent: false };
-      c.match = new Match({
-        net: true, rng: netRng(seed), label: '시험',
-        left: { name: 'A', color: 'white', isPlayer: side === 'L', look: LOOKS.player, aff: 'a', stance: sl },
-        right: { name: 'B', color: 'blue', isPlayer: side === 'R', look: LOOKS.options[1], aff: 'b', stance: sr },
-        onEnd: (r) => { c.result = r; },
-      });
+      const c = { side, result: null, final: null, stalls: 0, ticks: 0, bot: { t: 0, plan: 'wait', km: 0 }, skipAt: 0.5 + T() * 6, quitAt: -1, quitSent: false };
+      c.match = new Match(netOpts(side, sl, sr, seed, (r) => { c.result = r; }));
       c.me = side === 'L' ? c.match.left : c.match.right;
       c.ls = new Lockstep({ match: c.match, side, delay: D, g: 1, send: (m) => {
         const at = Math.max(lastAt[side], now + lat + jit * T());
         lastAt[side] = at;
         wire[side].push({ at, m });
       } });
+      netTrack(c);
       return c;
     }
 
     let now = 0;
     function run(k, broken) {
       const stances = Object.keys(STANCES), sl = stances[k % 3], sr = stances[Math.floor(k / 3) % 3];
-      const D = clamp(Math.ceil(lat + jit / 2) + 2, 3, 12);   // 실제처럼 — 한쪽 가는 시간(칸) + 2
+      const D = netDelay(2 * (lat + jit) * (1000 / 60));   // 게임과 같은 식 (느린 편 왕복 시간으로) — 보통 2칸
       wire = { L: [], R: [] };
       lastAt = { L: 0, R: 0 };
       now = 0;
       const A = client(k, 'L', D, sl, sr, 1000 + k), B = client(k, 'R', D, sl, sr, 1000 + k);   // 어긋남 시험도 씨앗은 같게 — 키 한 칸만 다르게
       if (k % 5 === 4) B.quitAt = 20 + T() * 60;
-      let hiccup = 0, injected = false;
+      let hiccup = 0, injected = false, corrupt = 0;
       A.ls.lag = B.ls.lag = Math.round(lat + jit / 2);
-      while ((!A.result || !B.result) && now < 60 * 60 * 15 && A.ls.desync < 0 && B.ls.desync < 0) {
+      while ((!A.final || !B.final) && now < 60 * 60 * 15 && A.ls.desync < 0 && B.ls.desync < 0) {
         now++;
         for (const [from, to] of [['L', B], ['R', A]]) {
           const q = wire[from];
-          while (q.length && q[0].at <= now) to.ls.receive(q.shift().m);
-        }
-        // 어긋남 알아채기 시험 — B만 A의 키 한 칸을 다르게 받은 것처럼 (앞으로 + 머리)
-        if (broken && !injected && B.match.phase === 'fight' && B.match.gtime > 2 && B.ls.inp.L.has(B.ls.frame)) {
-          B.ls.inp.L.set(B.ls.frame, B.ls.inp.L.get(B.ls.frame) | 2 | 32);
-          injected = B.ls.frame;
+          while (q.length && q[0].at <= now) {
+            let msg = q.shift().m;
+            // 어긋남 알아채기 시험 — B만 A의 키를 30칸 동안 다르게 받은 것처럼 (뒤로·막기를 뒤집음 — 한 칸만 바꾸면 그 순간 키를 안 받는 동작 중일 수 있음)
+            if (broken && corrupt < 30 && to === B && msg.t === 'in' && B.match.phase === 'fight' && B.match.gtime > 2) {
+              msg = Object.assign({}, msg, { b: msg.b.map((x) => x ^ 1 ^ 256) });
+              if (!injected) injected = msg.f - msg.b.length + 1;
+              corrupt += msg.b.length;
+            }
+            to.ls.receive(msg);
+          }
         }
         for (const c of [A, B]) {
-          if (c.result) continue;
+          if (c.final) continue;
           if (c === B && now < lat) continue;
           if (c === B && hiccup > 0) { hiccup--; continue; }
           if (c === B && T() < 0.002) hiccup = 10 + Math.floor(T() * 50);
@@ -331,39 +438,45 @@ if (mode === 'matches') {
           c.ls.sample(bits);
           const stepped = c.ls.tick();
           if (c === B) unskew();
-          c.ticks++;
-          if (stepped) c.hashes.push(c.ls.hash()); else c.stalls++;
+          if (!c.match.done) { c.ticks++; if (!stepped) c.stalls++; }
+          if (c.ls.final) c.final = c.result;
         }
       }
-      const n = Math.min(A.hashes.length, B.hashes.length);
-      let diff = -1;
-      for (let i = 0; i < n; i++) if (A.hashes[i] !== B.hashes[i]) { diff = i; break; }
-      const same = diff < 0 && A.result && B.result && A.result.leftPoints.join() === B.result.leftPoints.join()
-        && A.result.rightPoints.join() === B.result.rightPoints.join() && A.result.forfeited === B.result.forfeited
-        && A.result.playerWon !== B.result.playerWon;
-      return { A, B, D, diff, same, frames: A.ls.frame, injected };
+      // 되감은 뒤의 상태가 진짜 키로 처음부터 다시 계산한 것과 칸마다 같은지 (어긋남 시험은 키가 다르니 빼고)
+      const rA = broken ? { diff: -1 } : netReplay(A, D, sl, sr, 1000 + k), rB = broken ? { diff: -1 } : netReplay(B, D, sl, sr, 1000 + k);
+      const keyDiff = broken ? -1 : netSameKeys(A, B);
+      const stDiff = broken || rA.diff >= 0 || rB.diff >= 0 || keyDiff >= 0 ? -1 : netSameState(A, B);
+      const same = rA.diff < 0 && rB.diff < 0 && keyDiff < 0 && stDiff < 0 && A.final && B.final && A.ls.doneAt === B.ls.doneAt
+        && A.final.leftPoints.join() === B.final.leftPoints.join() && A.final.rightPoints.join() === B.final.rightPoints.join()
+        && A.final.forfeited === B.final.forfeited && A.final.playerWon !== B.final.playerWon;
+      const diff = rA.diff >= 0 ? 'A ' + rA.diff + '칸 ' + rA.why : rB.diff >= 0 ? 'B ' + rB.diff + '칸 ' + rB.why : keyDiff >= 0 ? '키 ' + keyDiff + '칸' : stDiff >= 0 ? '두 기기 상태 ' + stDiff + '칸' : -1;
+      return { A, B, D, diff, same, frames: A.ls.doneAt + 1, injected };
     }
 
     let ok = 0, frames = 0, stallA = 0, stallB = 0, ticksA = 0, ticksB = 0, ff = 0, pts = {}, enc = 0, wins = { L: 0, R: 0 }, waits = 0, rests = 0, Ds = {};
+    let rolls = 0, rolled = 0, deepest = 0, last = null;
     const bad = [];
     for (let k = 0; k < N; k++) {
       const r = run(k, false);
+      last = r;
       if (r.same && r.A.ls.desync < 0 && r.B.ls.desync < 0) ok++; else bad.push(k + ':' + r.diff + (r.A.ls.desync >= 0 ? ' 해시어긋남@' + r.A.ls.desync : ''));
       frames += r.frames; stallA += r.A.stalls; stallB += r.B.stalls; ticksA += r.A.ticks; ticksB += r.B.ticks;
       waits += r.A.ls.waits + r.B.ls.waits; rests += r.A.ls.rests + r.B.ls.rests; Ds[r.D] = (Ds[r.D] || 0) + 1;
-      if (r.A.result) {
-        if (r.A.result.forfeited) ff++;
-        if (r.A.result.encho) enc++;
-        wins[r.A.result.playerWon ? 'L' : 'R']++;
-        for (const p of r.A.result.leftPoints.concat(r.A.result.rightPoints)) pts[p] = (pts[p] || 0) + 1;
+      rolls += r.A.ls.rolls + r.B.ls.rolls; rolled += r.A.ls.rolled + r.B.ls.rolled; deepest = Math.max(deepest, r.A.ls.deepest, r.B.ls.deepest);
+      if (r.A.final) {
+        if (r.A.final.forfeited) ff++;
+        if (r.A.final.encho) enc++;
+        wins[r.A.final.playerWon ? 'L' : 'R']++;
+        for (const p of r.A.final.leftPoints.concat(r.A.final.rightPoints)) pts[p] = (pts[p] || 0) + 1;
       }
     }
-    console.log('시합', N, '· 두 기기 결과·칸마다 해시 같음', ok + '/' + N, bad.length ? '어긋남 ' + bad.join(', ') : '');
+    console.log('시합', N, '· 두 기기 결과·칸마다 상태 같음 + 되감은 상태가 진짜 키로 다시 계산한 것과 칸마다 같음', ok + '/' + N, bad.length ? '어긋남 ' + bad.join(', ') : '');
     console.log('평균 시합 길이', (frames / N / 60).toFixed(1) + '초', '· 멈춘 칸 A', (100 * stallA / ticksA).toFixed(1) + '%', 'B', (100 * stallB / ticksB).toFixed(1) + '%',
       '(상대 키 기다림', waits, '· 맞추려 쉼', rests + ')', '· 지연', lat, '칸 + 흔들림 0~' + jit, '칸 · D', JSON.stringify(Ds));
+    console.log('되감기', rolls, '번 · 다시 계산한 칸', rolled, '(시합 칸의', (100 * rolled / Math.max(1, 2 * frames)).toFixed(0) + '%) · 가장 깊이', deepest, '칸 · 설정 표 그대로', netTablesSame() ? '좋음' : '바뀜!');
     console.log('승 L', wins.L, 'R', wins.R, '· 기권', ff, '· 연장', enc, '· 득점', JSON.stringify(pts));
     const br = run(1, true);
-    console.log('B만 키 한 칸을 다르게 받게 — 어긋남을 알아채는지:', br.A.ls.desync >= 0 || br.B.ls.desync >= 0 ? '알아챔 (' + Math.max(br.A.ls.desync, br.B.ls.desync) + '칸 해시)' : '못 알아챔', '· 바꾼 칸', br.injected, '· 상태가 처음 다른 칸', br.diff);
+    console.log('B만 키를 30칸 다르게 받게 — 어긋남을 알아채는지:', br.A.ls.desync >= 0 || br.B.ls.desync >= 0 ? '알아챔 (' + Math.max(br.A.ls.desync, br.B.ls.desync) + '칸 해시)' : '못 알아챔', '· 바꾼 칸', br.injected);
     const caught = br.A.ls.desync >= 0 || br.B.ls.desync >= 0;
     // 이상한 키 묶음(빈 묶음·9칸 넘음·엉뚱한 칸 번호·숫자 아닌 칸)은 받은 칸(속도 조절)을 앞당기지도, 표에 넣지도 않음
     const odd = client(0, 'L', 3, 'chudan', 'chudan', 7).ls, before = odd.lastRemote, size0 = odd.inp.R.size;
@@ -374,7 +487,33 @@ if (mode === 'matches') {
     odd.receive({ t: 'in', g: 1, f: 4, b: [1, 2] });                     // 바른 묶음은 그대로 받음
     const goodOk = odd.lastRemote === 4 && odd.inp.R.get(3) === 1 && odd.inp.R.get(4) === 2;
     console.log('이상한 키 묶음 거르기:', oddOk && goodOk ? '좋음' : '실패 (' + JSON.stringify({ lastRemote: odd.lastRemote, size: odd.inp.R.size, goodOk }) + ')');
-    if (ok !== N || !caught || !oddOk || !goodOk) { console.log('실패 — ' + (ok !== N ? '두 기기가 어긋난 시합이 있음' : !caught ? '어긋남을 못 알아챔' : '이상한 키 묶음을 걸러 내지 못함')); process.exitCode = 1; }
+    // 같은 칸을 여러 번 되감아도 이미 낸 소리를 또 내지 않는지 — 칸 10의 소리가 처음 계산에서 나고,
+    // 첫 되감기에서 사라졌다가(상대가 막기를 누르고 있었다고 짐작), 다음 되감기에서 다시 생기는 경우. 소리는 한 번만 나야 함
+    const snd = (() => {
+      const G = 1 << NET_KEYS.indexOf('guard');
+      const fake = { done: false, phase: 'fight', t: 0, left: {}, right: {}, fighters: [], rng: netRng(1), clock: 0, gtime: 0, hitstop: 0,
+        update() { if (this.t === 10 && !this.right.netIn.guard) Sound.fx.swing(); this.t++; }, netForfeit() {} };
+      const ls = new Lockstep({ match: fake, side: 'L', delay: 2, g: 1, send() {} });
+      const H = netSndHooks(), real = H.off.fx.swing;
+      let plays = 0;
+      H.off.fx.swing = () => { plays++; };
+      try {
+        const run = (to) => { for (let i = 0; i < 300 && ls.frame < to; i++) { ls.sample(0); ls.tick(); } };
+        run(13);                                                   // 짐작(막기 안 함)으로 칸 12까지 — 칸 10에서 소리
+        const first = plays;
+        ls.receive({ t: 'in', g: 1, f: 6, b: [0, 0, 0, G, G] });  // 칸 2~6, 5·6칸은 막기 → 되감고 칸 10도 막기로 짐작 — 소리 없음
+        run(ls.frame + 1);
+        ls.receive({ t: 'in', g: 1, f: 10, b: [0, 0, 0, 0] });    // 칸 7~10은 막기 안 함 → 다시 되감아 칸 10에서 소리가 또 생김
+        run(ls.frame + 1);
+        return { ok: first === 1 && plays === 1 && ls.rolls === 2, first, plays, rolls: ls.rolls };
+      } finally { H.off.fx.swing = real; }
+    })();
+    console.log('같은 칸을 두 번 되감아도 소리는 한 번:', snd.ok ? '좋음' : '실패 (' + JSON.stringify(snd) + ')');
+    // 해시가 어긋난 시합은 끝나고 키가 다 왔어도 결과로 치지 않음 (승패 화면·기록으로 안 넘어감)
+    const finOk = (() => { const ls = last.A.ls, was = ls.final, d0 = ls.desync; ls.desync = Math.max(0, ls.doneAt); const now = ls.final; ls.desync = d0; return was && !now; })();
+    console.log('해시가 어긋난 시합은 결과로 안 침:', finOk ? '좋음' : '실패');
+    const tablesOk = netTablesSame();
+    if (ok !== N || !caught || !oddOk || !goodOk || !tablesOk || !snd.ok || !finOk) { console.log('실패 — ' + (ok !== N ? '두 기기가 어긋난 시합이 있음' : !caught ? '어긋남을 못 알아챔' : !tablesOk ? '시합 중에 설정 표가 바뀜' : !snd.ok ? '되감을 때 소리가 또 남' : !finOk ? '어긋난 시합을 결과로 침' : '이상한 키 묶음을 걸러 내지 못함')); process.exitCode = 1; }
   `);
 } else if (mode === 'relay') {
   // 중계 서버를 거친 온라인 — 내 컴퓨터 중계(tools/relay-dev.js)를 띄우고, 게임의 RelayLink 두 개를 진짜 WebSocket으로 이어 시합 N번.
@@ -761,21 +900,17 @@ if (mode === 'matches') {
           return inp;
         }
         function rclient(link, side, D, sl, sr, seed) {
-          const c = { side, link, result: null, hashes: [], stalls: 0, bot: { t: 0, plan: 'wait' }, skipAt: 0.5 + T() * 4 };
-          c.match = new Match({
-            net: true, rng: netRng(seed), label: '시험',
-            left: { name: 'A', color: 'white', isPlayer: side === 'L', look: LOOKS.player, aff: 'a', stance: sl },
-            right: { name: 'B', color: 'blue', isPlayer: side === 'R', look: LOOKS.options[1], aff: 'b', stance: sr },
-            onEnd: (r) => { c.result = r; },
-          });
+          const c = { side, link, result: null, final: null, stalls: 0, bot: { t: 0, plan: 'wait' }, skipAt: 0.5 + T() * 4 };
+          c.match = new Match(netOpts(side, sl, sr, seed, (r) => { c.result = r; }));
           c.me = side === 'L' ? c.match.left : c.match.right;
           c.ls = new Lockstep({ match: c.match, side, delay: D, g: 1, send: (m) => link.send(m) });
           c.ls.lag = 1;
+          netTrack(c);
           link.onMessage = (m) => { if (m && (m.t === 'in' || m.t === 'h') && m.g === 1) c.ls.receive(m); };
           return c;
         }
         const troubles = ['kill', 'freeze', 'killHost'];
-        let ok = 0, frames = 0, msgs = 0, resumed = 0;
+        let ok = 0, frames = 0, msgs = 0, resumed = 0, rolls = 0, deepest = 0;
         const bad = [];
         for (let k = 0; k < N; k++) {
           const code = ROOM_CHARS[k % 25] + ROOM_CHARS[(k * 7 + 3) % 25] + ROOM_CHARS[(k * 11 + 5) % 25] + 'Q';
@@ -785,20 +920,21 @@ if (mode === 'matches') {
           const gl = await RelayLink.join(code, { onStatus: (s) => st.R.push(s) });
           await until(() => hl, 3000, '시합 ' + k + ' 이어짐');
           const stances = Object.keys(STANCES), sl = stances[k % 3], sr = stances[Math.floor(k / 3) % 3];
-          const D = 3 + (k % 3), trouble = troubles[k % 3];
+          const D = 2 + (k % 3), trouble = troubles[k % 3];
           const A = rclient(hl, 'L', D, sl, sr, 3000 + k), B = rclient(gl, 'R', D, sl, sr, 3000 + k);
           const sent0 = hl.seq + gl.seq;
           let done = false, it = 0;
           const t0 = Date.now();
-          while ((!A.result || !B.result) && A.ls.desync < 0 && B.ls.desync < 0 && Date.now() - t0 < 120000) {
+          while ((!A.final || !B.final) && A.ls.desync < 0 && B.ls.desync < 0 && Date.now() - t0 < 120000) {
             let moved = false;
             for (const c of [A, B]) {
-              if (c.result) continue;
+              if (c.final) continue;
               const m = c.match, opp = m.other(c.me);
               let bits = m.phase === 'fight' ? packInput(bot(c.me, opp, c.bot)) : 0;
               if ((m.phase === 'intro' || m.phase === 'end') && c.ls.frame / 60 > c.skipAt && T() < 0.05) bits |= NET_SKIP;
               c.ls.sample(bits);
-              if (c.ls.tick()) { c.hashes.push(c.ls.hash()); moved = true; } else c.stalls++;
+              if (c.ls.tick()) moved = true; else c.stalls++;
+              if (c.ls.final) c.final = c.result;
             }
             if (!done && A.match.phase === 'fight' && A.match.gtime > 1 + (k % 4) * 0.7) {   // 첫 겨루기 몇 초 안에 — 일찍 끝나는 시합도 있어서
               done = true;
@@ -807,20 +943,21 @@ if (mode === 'matches') {
             }
             if (!moved || ++it % 8 === 0) await new Promise((r) => setImmediate(r));
           }
-          const n = Math.min(A.hashes.length, B.hashes.length);
-          let diff = -1;
-          for (let i = 0; i < n; i++) if (A.hashes[i] !== B.hashes[i]) { diff = i; break; }
+          const rA = A.final ? netReplay(A, D, sl, sr, 3000 + k) : { diff: -1 }, rB = B.final ? netReplay(B, D, sl, sr, 3000 + k) : { diff: -1 };
+          const keyDiff = A.final && B.final ? netSameKeys(A, B) : -1;
+          const stDiff = A.final && B.final && rA.diff < 0 && rB.diff < 0 && keyDiff < 0 ? netSameState(A, B) : -1;
+          const diff = rA.diff >= 0 ? 'A ' + rA.diff + '칸 ' + rA.why : rB.diff >= 0 ? 'B ' + rB.diff + '칸 ' + rB.why : keyDiff >= 0 ? '키 ' + keyDiff + '칸' : stDiff >= 0 ? '두 기기 상태 ' + stDiff + '칸' : '';
           const re = st.L.concat(st.R).filter((s) => s === 'reconnecting').length;
-          const same = diff < 0 && A.result && B.result && A.result.leftPoints.join() === B.result.leftPoints.join()
-            && A.result.rightPoints.join() === B.result.rightPoints.join() && A.result.playerWon !== B.result.playerWon;
+          const same = !diff && A.final && B.final && A.ls.doneAt === B.ls.doneAt && A.final.leftPoints.join() === B.final.leftPoints.join()
+            && A.final.rightPoints.join() === B.final.rightPoints.join() && A.final.playerWon !== B.final.playerWon;
           if (same && done && re > 0) ok++;
-          else bad.push(k + '(' + trouble + '): ' + (!A.result || !B.result ? '안 끝남' : diff >= 0 ? diff + '칸에서 어긋남' : !done ? '문제를 못 일으킴' : re === 0 ? '다시 붙지 않음' : '결과 다름') + (A.ls.desync >= 0 || B.ls.desync >= 0 ? ' 해시 어긋남' : ''));
-          frames += A.ls.frame; msgs += hl.seq + gl.seq - sent0; resumed += re;
+          else bad.push(k + '(' + trouble + '): ' + (!A.final || !B.final ? '안 끝남' : diff ? diff + '에서 어긋남' : !done ? '문제를 못 일으킴' : re === 0 ? '다시 붙지 않음' : '결과 다름') + (A.ls.desync >= 0 || B.ls.desync >= 0 ? ' 해시 어긋남' : ''));
+          frames += A.ls.doneAt + 1; msgs += hl.seq + gl.seq - sent0; resumed += re; rolls += A.ls.rolls + B.ls.rolls; deepest = Math.max(deepest, A.ls.deepest, B.ls.deepest);
           hl.close(); gl.close();
           await sleep(30);
         }
-        console.log('시합', N, '· 연결 문제(갑자기 끊김·답 멈춤·방장 끊김) 뒤에도 두 기기 같음', ok + '/' + N, bad.length ? '— ' + bad.join(', ') : '');
-        console.log('다시 붙은 횟수', resumed, '· 시합 1초에 보낸 메시지(두 사람 합)', (msgs / (frames / 60)).toFixed(1), '· 평균 시합 길이', (frames / N / 60).toFixed(1) + '초');
+        console.log('시합', N, '· 연결 문제(갑자기 끊김·답 멈춤·방장 끊김) 뒤에도 두 기기가 칸마다 같음 + 칸마다 진짜 키로 다시 계산한 것과 같음', ok + '/' + N, bad.length ? '— ' + bad.join(', ') : '');
+        console.log('다시 붙은 횟수', resumed, '· 시합 1초에 보낸 메시지(두 사람 합)', (msgs / (frames / 60)).toFixed(1), '· 평균 시합 길이', (frames / N / 60).toFixed(1) + '초', '· 되감기', rolls, '번 (가장 깊이', deepest + '칸)');
         return fails.length === 0 && ok === N;
       })()`).then((good) => {
         if (!good) { console.log('실패'); process.exitCode = 1; }

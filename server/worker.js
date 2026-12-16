@@ -17,12 +17,10 @@ export default {
     if (!m) return new Response('not found\n', { status: 404 });
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('websocket only\n', { status: 426 });
     if (!ALLOW.some((re) => re.test(req.headers.get('Origin') || ''))) return new Response('forbidden\n', { status: 403 });
-    // 방을 처음 만들 때 동북아시아(한국·일본) 쪽 데이터센터에 두어 가깝게 — 힌트는 처음 만들 때만 쓰임.
-    //  'apac-ne'는 2026-06-19에 생긴 값 (Cloudflare 변경 기록). 혹시 이 값을 모르는 곳이면 아시아·태평양 전체('apac')로
-    const id = env.ROOMS.idFromName(m[1]);
-    let stub;
-    try { stub = env.ROOMS.get(id, { locationHint: 'apac-ne' }); } catch (e) { stub = env.ROOMS.get(id, { locationHint: 'apac' }); }
-    return stub.fetch(req);
+    // 위치 힌트 없이 — 방은 처음 붙은 사람(방장)이 들어온 Cloudflare 데이터센터 가까이에 생김.
+    //  한국 인터넷은 연결마다 오사카·도쿄·홍콩 등으로 갈리는데, 동북아('apac-ne')로 못 박으면 홍콩으로 들어온 사람은
+    //  홍콩→일본을 오가느라 왕복이 60ms쯤 늘었음 (재 보니 126ms ↔ 힌트 없이 35~70ms). 두 사람 사이 길 위에 방이 있으면 됨
+    return env.ROOMS.get(env.ROOMS.idFromName(m[1])).fetch(req);
   },
 };
 
