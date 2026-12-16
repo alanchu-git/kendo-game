@@ -43,11 +43,11 @@ const tipText = (tip) => (Array.isArray(tip) ? tip[Touch.on ? 1 : 0] : tip);
 
 const View = { scale: 1 };
 
-// 대진이 16강(네 경기)에서 32강(다섯 경기)으로 바뀜 — 예전 최고 기록은 같은 단계 이름이 되게 한 회전 올림 (8강 진출은 8강 진출, 우승은 우승)
-if (store.get('bracket', 16) !== 32) {
-  const b = store.get('best', -1);
-  if (b >= 1) store.set('best', b + 1);
-  store.set('bracket', 32);
+// 랭킹전(계정)을 들이며 이 기기에 쌓인 옛 기록 — 이름·도장·최고 기록·우승 수·온라인 전적 — 을 한 번 지우고 새로 시작.
+//  소리·도복 색·자세·종목 같은 설정은 남김 ('bracket'은 예전 16강→32강 기록 옮기기 표시)
+if (store.get('league', 0) < 1) {
+  for (const k of ['name', 'dojo', 'best', 'bracket', 'titles', 'teamBest', 'teamTitles', 'online']) store.del(k);
+  store.set('league', 1);
 }
 
 const Game = {
@@ -90,6 +90,12 @@ const Game = {
   recordTeam(roundsWon) {
     if (roundsWon > this.teamBest) { this.teamBest = roundsWon; store.set('teamBest', roundsWon); }
   },
+  /* 대회를 끝냄 — 우승하지 못하고 끝났으면(탈락·기권·그만두기) 랭킹전 서버의 대회 표도 닫음 */
+  quitTour() {
+    const T = this.tour;
+    this.tour = null;
+    if (T && !T.champion) Account.endTour(T);
+  },
   /* 종목마다 최고 기록 한 줄 */
   bestText(mode) {
     const names = mode === 'team' ? TEAM_ROUND_NAMES : ROUND_NAMES;
@@ -98,17 +104,22 @@ const Game = {
   },
 };
 
-/* 글자 입력칸 — 선수 이름, 도장 이름 (한글 입력을 위해 HTML input 사용) */
+/* 글자 입력칸 — 선수 이름, 도장 이름, 아이디·비밀번호 등 (한글 입력을 위해 HTML input 사용) */
 class TextBox {
-  constructor(id, next) {
+  constructor(id, next, o = {}) {
     this.id = id;
     this.next = next;      // 휴대폰 자판에서 '다음'을 누르면 넘어갈 칸
+    this.secret = !!o.secret;   // 비밀번호 — 앞뒤 빈칸을 자르지 않고, 숨기면 지움
     this.el = null;
     this.rect = null;
+    this.enter = null;     // 이번에 보이는 동안만 — Enter를 누르면 할 일 (show의 onEnter)
+    this.nextBox = null;   // 이번에 보이는 동안만 — Enter를 누르면 넘어갈 칸 (show의 next)
   }
   init() {
     this.el = document.getElementById(this.id);
     if (!this.el) return;
+    this.ph = this.el.placeholder;
+    this.ac = this.el.getAttribute('autocomplete');
     this.el.addEventListener('focus', () => Input.setTyping(true));
     this.el.addEventListener('blur', () => {
       Input.setTyping(false);
@@ -118,7 +129,10 @@ class TextBox {
       e.stopPropagation();
       if (e.key === 'Enter' && !e.isComposing) {
         e.preventDefault();
-        if (this.onEnter) { this.el.blur(); this.onEnter(); return; }
+        const nb = this.nextBox && this.nextBox();
+        if (nb && nb.el && nb.rect) { nb.el.focus(); return; }
+        const fn = this.enter || this.onEnter;
+        if (fn) { this.el.blur(); fn(); return; }
         // 휴대폰은 다음 칸으로 넘어가거나 자판만 닫음 (자세를 고르기 전에 시작되지 않게), 컴퓨터는 바로 시작
         const next = Touch.on && this.next ? this.next() : null;
         if (next && next.el) { next.el.focus(); return; }
@@ -127,18 +141,26 @@ class TextBox {
       } else if (e.key === 'Escape') this.el.blur();
     });
   }
-  show(rect) {
+  /* o: onEnter(Enter를 누르면) · next(Enter로 넘어갈 칸을 돌려주는 함수) · placeholder · auto(autocomplete 값) — 숨기면 처음 값으로 */
+  show(rect, o = {}) {
     this.rect = rect;
+    this.enter = o.onEnter || null;
+    this.nextBox = o.next || null;
     if (!this.el) return;
+    this.el.placeholder = o.placeholder !== undefined ? o.placeholder : this.ph;
+    if (o.auto || this.ac) this.el.setAttribute('autocomplete', o.auto || this.ac);
     this.el.style.display = 'block';
     this.layout();
   }
   hide() {
     this.rect = null;
+    this.enter = this.nextBox = null;
     if (!this.el) return;
     this.el.style.display = 'none';
     this.el.blur();
+    if (this.secret) this.el.value = '';
   }
+  focus() { if (this.el && this.rect) this.el.focus(); }
   layout() {
     if (!this.el || !this.rect) return;
     const k = View.scale, r = this.rect;
@@ -147,12 +169,13 @@ class TextBox {
       fontSize: Math.round(r.h * 0.55 * k) + 'px',
     });
   }
-  get value() { return this.el ? this.el.value.trim() : ''; }
+  get value() { return this.el ? (this.secret ? this.el.value : this.el.value.trim()) : ''; }
   set value(v) { if (this.el) this.el.value = v; }
 }
 const NameBox = new TextBox('name-input', () => DojoBox);
 const DojoBox = new TextBox('dojo-input');
 const TEXT_BOXES = [NameBox, DojoBox];
+const hideTextBoxes = () => { for (const b of TEXT_BOXES) b.hide(); };
 
 // ── 그리기 도구 ──
 function drawPaperBG(ctx, tint) {
@@ -258,6 +281,10 @@ function drawCornerInfo(ctx, snd, right) {
 const MODE_IDS = ['solo', 'team', 'online'];
 const ModeScene = {
   enter() {
+    // 처음 열면 로그인 화면 — 손님으로 하기를 골랐거나, 자동 시험(?auto)이거나, 내려받은 파일로 열었으면 그대로
+    if (!Account.on && !Account.guest && !Game.auto && !LG_FILE) { Game.go(LoginScene); return; }
+    Account.refreshOnce();
+    Account.retryPending();
     Sound.play('title');
     this.fL = displayFighter('white', 1, undefined, 'chudan');
     this.fR = displayFighter('blue', -1, LOOKS.options[1]);
@@ -269,9 +296,12 @@ const ModeScene = {
       { id: 'solo', x: 214, y: 392, w: 272, h: 176, label: '개인전' },
       { id: 'team', x: 504, y: 392, w: 272, h: 176, label: '단체전' },
       { id: 'online', x: 794, y: 392, w: 272, h: 176, label: '온라인 대전' },
+      { id: 'rank', x: 290, y: 630, w: 220, h: 44, label: '주간 랭킹' },
       { id: 'manual', x: 530, y: 630, w: 220, h: 44, label: '조작키 보기' },
+      { id: 'account', x: 770, y: 630, w: 220, h: 44, label: '' },
       { id: 'sound', x: 14, y: 12, w: 150, h: 40, label: '' },
     ];
+    if (Game.auto || LG_FILE) this.buttons = this.buttons.filter((b) => b.id !== 'rank' && b.id !== 'account');   // 랭킹전을 쓰지 않는 곳
     const want = URL_PARAMS.get('mode');
     if (!ModeScene.paramUsed && (want === 'solo' || want === 'team')) { ModeScene.paramUsed = true; this.choose(want); return; }
     // 친구가 보낸 방 링크(?room=코드)로 들어오면 바로 온라인 대전 — 이름·자세를 고르고 '들어가기'
@@ -293,6 +323,7 @@ const ModeScene = {
   },
   update(dt) {
     this.t += dt;
+    if (Account.noticeT > 0) Account.noticeT -= dt;
     this.fL.update(dt, this.fR, null);
     this.fR.update(dt, this.fL, null);
     if (Input.wasPressed('Digit1')) { this.choose('solo'); return; }
@@ -301,6 +332,7 @@ const ModeScene = {
     if (Input.wasPressed('ArrowLeft') || Input.wasPressed('KeyA')) this.sel = Math.max(0, this.sel - 1);
     if (Input.wasPressed('ArrowRight') || Input.wasPressed('KeyD')) this.sel = Math.min(2, this.sel + 1);
     if (Input.wasPressed('KeyH')) { Manual.open(); return; }
+    if (Input.wasPressed('KeyR') && this.buttons.some((b) => b.id === 'rank')) { Game.go(RankScene); return; }
     if (confirmPressed() && this.t > 0.15) { this.choose(MODE_IDS[this.sel]); return; }
     if (Game.auto && this.t > 0.6) this.choose(Game.mode);
   },
@@ -309,7 +341,10 @@ const ModeScene = {
       if (!hitBtn(b, x, y)) continue;
       if (b.id === 'sound') Sound.toggleMute();
       else if (b.id === 'manual') Manual.open();
+      else if (b.id === 'rank') Game.go(RankScene);
+      else if (b.id === 'account') Game.go(Account.on ? ProfileScene : LoginScene, { from: true });
       else this.choose(b.id);
+      return;
     }
   },
   drawCard(ctx, b, mode, hover) {
@@ -328,7 +363,11 @@ const ModeScene = {
       : mode === 'team' ? ['3인 단체전 — 선봉·중견·주장', `16팀 · ${TEAM_ROUND_NAMES[0]}부터 결승까지`]
         : ['1대1 개인전 토너먼트', `32명 · ${ROUND_NAMES[0]}부터 결승까지`];
     lines.forEach((l, i) => brushText(ctx, l, cx, b.y + 96 + i * 26, touch ? 19 : 17, { weight: 'normal', color: '#3a2a1c' }));
-    brushText(ctx, mode === 'online' ? `전적 — ${NetRecord.text()}` : `최고 기록 — ${Game.bestText(mode)}`, cx, b.y + 152, touch ? 17 : 15, { weight: 'normal', color: '#7a5a3a' });
+    const u = Account.on ? Account.user : null;
+    const rec = mode === 'online' ? `전적 — ${NetRecord.text()}`
+      : u && (mode === 'team' ? u.team : u.solo) ? `우승 ${mode === 'team' ? u.team : u.solo}회 · 우승하면 +${LG_POINTS[mode]}점`
+        : u ? `우승하면 랭킹 +${LG_POINTS[mode]}점` : `최고 기록 — ${Game.bestText(mode)}`;
+    brushText(ctx, rec, cx, b.y + 152, touch ? 17 : 15, { weight: 'normal', color: '#7a5a3a' });
     if (!touch) brushText(ctx, String(MODE_IDS.indexOf(mode) + 1), b.x + 22, b.y + 24, 18, { color: '#9a8466', weight: 'normal' });
   },
   draw(ctx) {
@@ -342,9 +381,14 @@ const ModeScene = {
       const hover = hitBtn(b, Game.mouse.x, Game.mouse.y);
       if (MODE_IDS.includes(b.id)) this.drawCard(ctx, b, b.id, hover);
       else if (b.id === 'manual') drawButton(ctx, Object.assign({ size: 21 }, b, { label: Touch.on ? b.label : '조작키 보기 (H)' }), hover);
+      else if (b.id === 'rank') drawButton(ctx, Object.assign({ size: 21 }, b, { label: Touch.on ? b.label : '주간 랭킹 (R)' }), hover);
+      else if (b.id === 'account') drawButton(ctx, Object.assign({ size: 21 }, b, { label: Account.on ? '내 정보' : '로그인 · 가입' }), hover);
     }
     if (!Touch.on) brushText(ctx, '← → 고르기 · Enter 들어가기', 640, 600, 15, { weight: 'normal', color: '#7a6448' });
-    drawCornerInfo(ctx, this.buttons.find((b) => b.id === 'sound'), '');
+    // 오른쪽 위 — 내 이름·도장·단 (손님이면 랭킹에 안 남는다는 것)
+    const u = Account.on ? Account.user : null;
+    drawCornerInfo(ctx, this.buttons.find((b) => b.id === 'sound'), u ? `${u.name} · ${u.dojo ? u.dojo.name : '무소속'} · ${danName(u.dan)}` : '손님 — 랭킹에 기록되지 않습니다');
+    if (Account.noticeT > 0) brushText(ctx, Account.notice, CONFIG.W - 24, 92, 17, { align: 'right', color: COLORS.red, alpha: clamp(Account.noticeT / 0.5, 0, 1) });
   },
 };
 
@@ -364,11 +408,14 @@ const TitleScene = {
     this.fL.x = -4.75;
     this.fR.x = 4.75;
     this.cam = fixedCamera(0, 118, 690);
-    NameBox.value = Game.name;
-    NameBox.show({ x: 380, y: L.box, w: 250, h: L.boxH });
-    DojoBox.value = Game.dojo;
-    DojoBox.show({ x: 650, y: L.box, w: 250, h: L.boxH });
-    if (!Game.name && !Game.auto && !Touch.on) setTimeout(() => { if (Game.scene === TitleScene && NameBox.el) NameBox.el.focus(); }, 60);
+    // 계정이 있으면 이름·도장은 계정 것 (내 정보에서 바꿈) — 손님은 예전처럼 적어 넣음
+    if (!Account.on) {
+      NameBox.value = Game.name;
+      NameBox.show({ x: 380, y: L.box, w: 250, h: L.boxH });
+      DojoBox.value = Game.dojo;
+      DojoBox.show({ x: 650, y: L.box, w: 250, h: L.boxH });
+      if (!Game.name && !Game.auto && !Touch.on) setTimeout(() => { if (Game.scene === TitleScene && NameBox.el) NameBox.el.focus(); }, 60);
+    } else hideTextBoxes();
     this.buttons = [
       { id: 'white', x: 470, y: L.color, w: 160, h: L.h, label: '백 도복' },
       { id: 'blue', x: 650, y: L.color, w: 160, h: L.h, label: '청 도복' },
@@ -381,6 +428,8 @@ const TitleScene = {
     Object.keys(STANCES).forEach((s, i) => this.buttons.push({ id: 'stance', stance: s, x: 433 + i * 142, y: L.stance, w: 130, h: L.h, label: STANCES[s].name }));
     // 단체전 자리 — 1번 선봉 · 2번 중견 · 3번 주장
     if (team) TEAM_POS.forEach((p, i) => this.buttons.push({ id: 'pos', pos: i, x: 433 + i * 142, y: L.pos, w: 130, h: L.h, label: `${p} ${i + 1}번` }));
+    // 계정 이름·도장 칸 — 누르면 내 정보
+    if (Account.on) [380, 650].forEach((x) => this.buttons.push({ id: 'profile', x, y: L.box, w: 250, h: L.boxH, label: '' }));
   },
   exit() { for (const b of TEXT_BOXES) b.hide(); },
   setColor(c) {
@@ -390,8 +439,7 @@ const TitleScene = {
     this.fR.color = c === 'white' ? 'blue' : 'white';
   },
   setStance(s) {
-    Game.stance = s;
-    store.set('stance', s);
+    Account.setStance(s);   // 계정이면 서버에도 (대회가 시작되면 못 바꿈)
     this.fL = Object.assign(displayFighter(Game.color, 1, undefined, s), { x: this.fL.x });
   },
   setPos(p) {
@@ -403,16 +451,19 @@ const TitleScene = {
     this.setStance(list[(list.indexOf(Game.stance) + d + list.length) % list.length]);
   },
   start() {
-    const name = NameBox.value || Game.name || '나';
-    Game.name = [...name].slice(0, 8).join('');
-    store.set('name', Game.name);
-    Game.dojo = [...DojoBox.value].slice(0, 10).join('');   // 비워 두면 소속 없이 '도전자'
-    store.set('dojo', Game.dojo);
+    if (!Account.on) {
+      const name = NameBox.value || Game.name || '나';
+      Game.name = [...name].slice(0, 8).join('');
+      store.set('name', Game.name);
+      Game.dojo = [...DojoBox.value].slice(0, 10).join('');   // 비워 두면 소속 없이 '도전자'
+      store.set('dojo', Game.dojo);
+    }
     Sound.unlock();
     if (Touch.on) Touch.fullscreen();
     Game.tour = Game.mode === 'team'
       ? new TeamTournament(Game.name, Game.color, Game.stance, Game.dojo, Game.pos)
       : new Tournament(Game.name, Game.color, Game.stance, Game.dojo);
+    Account.startTour(Game.tour, Game.mode === 'team' ? 'team' : 'solo');   // 랭킹전 대회 표 받기 (손님은 그냥 넘어감)
     Game.go(BracketScene);
   },
   update(dt) {
@@ -438,6 +489,7 @@ const TitleScene = {
       else if (b.id === 'pos') this.setPos(b.pos);
       else if (b.id === 'manual') Manual.open();
       else if (b.id === 'back') Game.go(ModeScene);
+      else if (b.id === 'profile') Game.go(ProfileScene);
       else this.setColor(b.id);
       return;
     }
@@ -453,9 +505,23 @@ const TitleScene = {
     drawFighter(ctx, this.cam, this.fR);
     brushText(ctx, '선수 이름', 505, L.label, 16, { weight: 'normal', color: '#5a4630' });
     brushText(ctx, team ? '팀(도장) 이름' : '도장 이름', 775, L.label, 16, { weight: 'normal', color: '#5a4630' });
-    const touch = Touch.on;
+    const touch = Touch.on, u = Account.on ? Account.user : null;
+    if (u) {   // 계정 이름·도장 — 입력칸 대신 글로
+      [[380, `${u.name} · ${danName(u.dan)}`], [650, u.dojo ? u.dojo.name : '무소속']].forEach(([x, text]) => {
+        const hover = hitBtn({ x, y: L.box, w: 250, h: L.boxH }, Game.mouse.x, Game.mouse.y);
+        ctx.save();
+        ctx.fillStyle = hover ? 'rgba(255,250,238,0.8)' : 'rgba(255,250,238,0.55)';
+        roundRect(ctx, x, L.box, 250, L.boxH, 8);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(26,20,16,0.25)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.restore();
+        brushText(ctx, text, x + 125, L.box + L.boxH / 2 + 1, [...text].length > 9 ? 19 : 22);
+      });
+    }
     for (const b of this.buttons) {
-      if (b.id === 'sound') continue;
+      if (b.id === 'sound' || b.id === 'profile') continue;
       const active = b.id === 'stance' ? b.stance === Game.stance : b.id === 'pos' ? b.pos === Game.pos : b.id === Game.color;
       let label = b.label;
       if (!touch && b.id === 'manual') label = '조작키 보기 (H)';
@@ -464,7 +530,10 @@ const TitleScene = {
     }
     brushText(ctx, STANCES[Game.stance].desc, 640, L.desc, touch ? 18 : 15, { weight: 'normal', color: '#4a3826' });
     if (team) brushText(ctx, POS_DESC[Game.pos] + (touch ? '' : '  (1·2·3)'), 640, L.posDesc, touch ? 18 : 15, { weight: 'normal', color: '#4a3826' });
-    drawCornerInfo(ctx, this.buttons.find((b) => b.id === 'sound'), `${team ? '단체전' : '개인전'} 최고 기록 — ${Game.bestText(Game.mode)}`);
+    const w = u && u.week;
+    const info = !u ? `${team ? '단체전' : '개인전'} 최고 기록 — ${Game.bestText(Game.mode)} · 손님이라 랭킹에 안 남음`
+      : `우승하면 +${LG_POINTS[team ? 'team' : 'solo']}점 · ` + (w && w.pts ? `이번 주 ${w.pts}점 ${w.rank}위` : '이번 주 기록 없음');
+    drawCornerInfo(ctx, this.buttons.find((b) => b.id === 'sound'), info);
   },
 };
 
@@ -477,7 +546,7 @@ const BracketScene = {
   update(dt) {
     this.t += dt;
     if (confirmPressed() || (Game.auto && this.t > 1.2)) this.next();
-    else if (Input.wasPressed('Escape') && !Game.auto) { Game.tour = null; Game.go(TitleScene); }
+    else if (Input.wasPressed('Escape') && !Game.auto) { Game.quitTour(); Game.go(TitleScene); }
   },
   next() { Game.go(Game.tour.team ? TeamBoardScene : VersusScene); },
   click(x, y) { if (hitBtn(this.btn, x, y)) this.next(); },
@@ -556,6 +625,7 @@ const BracketScene = {
       brushText(ctx, line, 640, 616, T.team ? 18 : 20, { weight: 'normal' });
       drawButton(ctx, this.btn, hitBtn(this.btn, Game.mouse.x, Game.mouse.y));
     }
+    lgTourLine(ctx, T);   // 이번 대회가 랭킹에 기록되는지
   },
 };
 
@@ -658,7 +728,7 @@ const MatchScene = {
     const T = Game.tour;
     T.finishRound(r.playerWon, r.playerPoints.length, r.oppPoints.length);
     if (r.playerWon) Game.record(T.round);
-    if (T.champion) { Game.titles++; store.set('titles', Game.titles); }
+    if (T.champion) { Game.titles++; store.set('titles', Game.titles); Account.winTour(T); }
     Game.go(ResultScene, Object.assign({ roundPlayed: this.roundPlayed, opp: this.opp }, r));
   },
 };
@@ -679,7 +749,7 @@ const ResultScene = {
   click(x, y) { if (this.t > 0.4 && hitBtn(this.btn, x, y)) this.next(); },
   next() {
     const T = Game.tour;
-    if (!this.r.playerWon) { Game.tour = null; Game.go(TitleScene); }
+    if (!this.r.playerWon) { Game.quitTour(); Game.go(TitleScene); }
     else if (T.champion) Game.go(AwardScene);
     else Game.go(BracketScene);
   },

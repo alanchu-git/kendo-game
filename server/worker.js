@@ -1,18 +1,68 @@
 /*
- * 온라인 대전 중계 서버 — Cloudflare Workers + Durable Objects
+ * 온라인 대전 중계 서버 + 랭킹전 서버 — Cloudflare Workers + Durable Objects
  *  wss://<주소>/room/<방 코드>?role=host|guest&token=…&v=1&resume=0|1&r=…
- *  방 코드마다 Durable Object 하나(RoomObject)가 두 사람의 연결을 맡음. 방 규칙은 room.js
+ *    방 코드마다 Durable Object 하나(RoomObject)가 두 사람의 연결을 맡음. 방 규칙은 room.js
+ *  https://<주소>/api/<이름>  (POST, 본문 JSON)
+ *    계정·도장·대회 기록·주간 랭킹. Durable Object 하나(LeagueObject, 이름 'league')가 모든 요청을 차례로 맡음. 규칙은 league.js
  *  올리기: server 폴더에서 npx wrangler deploy (README '중계 서버 올리기')
  */
 import { Room } from './room.js';
+import { League } from './league.js';
 
 const ALLOW = [/^https:\/\/alanchu-git\.github\.io$/, /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/];   // 이 게임 페이지에서만
 const CODE = /^\/room\/([ACDEFHJKLMNPQRTUVWXY34679]{4})$/;
+const API = /^\/api\/([a-z-]{2,20})$/;
+const BODY_MAX = 8192;   // 바이트
+
+/* 본문을 조금씩 읽다가 BODY_MAX를 넘으면 그만 읽음 (Content-Length가 없는 큰 본문을 다 받지 않게) — 넘으면 null */
+async function readBody(req) {
+  if (!req.body) return '';
+  const reader = req.body.getReader(), parts = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > BODY_MAX) { reader.cancel().catch(() => {}); return null; }
+    parts.push(value);
+  }
+  const buf = new Uint8Array(n);
+  let o = 0;
+  for (const p of parts) { buf.set(p, o); o += p.byteLength; }
+  return new TextDecoder().decode(buf);
+}
+
+/* 랭킹전 요청 — 다른 웹사이트의 페이지에서 온 것(Origin이 다름)은 거절. Origin이 없는 요청(관리 도구 등)은 받음.
+ *  게임은 본문을 text/plain으로 보내 미리 묻는 요청(OPTIONS)이 생기지 않음 — 그래도 오면 답함 */
+async function api(req, env, url) {
+  const origin = req.headers.get('Origin');
+  const cors = {};
+  if (origin) {
+    if (!ALLOW.some((re) => re.test(origin))) return new Response('forbidden\n', { status: 403 });
+    Object.assign(cors, { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' });
+  }
+  const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, cors) });
+  if (req.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: Object.assign({ 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '86400' }, cors) });
+  }
+  const m = url.pathname.match(API);
+  if (!m || req.method !== 'POST') return reply(404, { error: 'none', msg: '없는 요청입니다' });
+  if ((+req.headers.get('Content-Length') || 0) > BODY_MAX) return reply(413, { error: 'bad', msg: '요청이 너무 깁니다' });
+  const text = await readBody(req);
+  if (text === null) return reply(413, { error: 'bad', msg: '요청이 너무 깁니다' });
+  const res = await env.LEAGUE.get(env.LEAGUE.idFromName('league')).fetch('https://league/' + m[1], {
+    method: 'POST', body: text, headers: { 'x-ip': req.headers.get('CF-Connecting-IP') || '' },
+  });
+  const out = new Response(res.body, res);
+  for (const k in cors) out.headers.set(k, cors[k]);
+  return out;
+}
 
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (url.pathname === '/') return new Response('kendo relay\n', { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+    if (url.pathname.startsWith('/api/')) return api(req, env, url);
     const m = url.pathname.match(CODE);
     if (!m) return new Response('not found\n', { status: 404 });
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('websocket only\n', { status: 426 });
@@ -74,4 +124,31 @@ export class RoomObject {
   }
 
   async alarm() { this.room.tick(); }
+}
+
+/* 랭킹전 저장소 — 온 세상에 하나('league'). SQLite에 계정·도장·대회 표·우승 기록을 둠.
+ *  한 요청의 DB 일은 await 없이 끝나므로 다른 요청과 섞이지 않음 (league.js 머리말) */
+export class LeagueObject {
+  constructor(ctx, env) {
+    const sql = ctx.storage.sql;
+    this.league = new League({
+      now: () => Date.now(),
+      adminKey: env.ADMIN_KEY || '',   // npx wrangler secret put ADMIN_KEY 로 넣으면 관리 도구(tools/admin.js)를 쓸 수 있음
+      db: {
+        exec: (s) => { sql.exec(s); },
+        all: (s, ...p) => sql.exec(s, ...p).toArray(),
+        one: (s, ...p) => sql.exec(s, ...p).toArray()[0] || null,
+        run: (s, ...p) => { sql.exec(s, ...p).toArray(); },
+        tx: (fn) => ctx.storage.transactionSync(fn),
+      },
+    });
+  }
+
+  async fetch(req) {
+    const action = new URL(req.url).pathname.slice(1);
+    let body = null;
+    try { body = JSON.parse(await req.text()); } catch (e) { /* 아래 handle이 '요청이 잘못됐습니다'로 답함 */ }
+    const r = await this.league.handle(action, body, { ip: req.headers.get('x-ip') || '' });
+    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
+  }
 }

@@ -10,6 +10,8 @@
  *                                 처음부터 다시 계산한 것과 칸마다 같은지, 두 기기 상태가 칸마다 같은지, 기다린 칸, 되감은 칸, 어긋남 알아채기
  *   node tools/sim.js relay 6       중계 서버를 거친 온라인 — 내 컴퓨터 중계를 띄워 진짜 연결로 6시합, 중간에 끊김·답 멈춤을 일으켜도 같은지 + 방 규칙
  *   node tools/sim.js activity 30 단체전 NPC끼리 시합(3분) 회전마다 30번씩: 1분에 몇 번 치는지, 안 치고 겨누기만 한 가장 긴 시간, 비김, 대표전(세 시합씩 묶어)
+ *   node tools/sim.js league       랭킹전 — 서버 규칙(가입·로그인·잠금·대회 표·승단·순위·지우기·관리), HTTP·Cloudflare 쪽 연결, 게임 화면으로 가입부터 탈퇴까지
+ *                                 (tools/league-test.js, Node 22.13 이상 — node:sqlite)
  */
 const fs = require('fs'), vm = require('vm'), path = require('path');
 const root = path.join(__dirname, '..');
@@ -19,7 +21,9 @@ const N = parseInt(process.argv[3] || '12', 10);
 global.window = global;
 global.location = { search: mode === 'flow' ? '?auto=1&mode=solo' : mode === 'teamflow' ? '?auto=1&mode=team' : '' };
 const mem = {};
-global.localStorage = { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); } };
+global.localStorage = { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); }, removeItem: (k) => { delete mem[k]; } };
+// 랭킹전 시험 — 예전 판에서 쌓인 기록이 있는 기기처럼 (첫 실행에 이름·기록은 지우고 설정은 남겨야 함)
+if (mode === 'league') Object.assign(mem, { 'kendo.name': '"옛이름"', 'kendo.dojo': '"옛도장"', 'kendo.best': '5', 'kendo.titles': '3', 'kendo.online': '{"w":1,"l":0}', 'kendo.color': '"blue"' });
 global.addEventListener = () => {};
 const fakeCtx = new Proxy({}, {
   get(t, p) {
@@ -33,7 +37,7 @@ const fakeCtx = new Proxy({}, {
 global.fakeCtx = fakeCtx;
 global.document = { getElementById: () => null, createElement: () => ({ getContext: () => fakeCtx, width: 0, height: 0 }), addEventListener() {} };
 
-const files = ['config', 'util', 'input', 'touch', 'audio', 'camera', 'stage', 'fighter', 'fighter-draw', 'referee', 'ai', 'match', 'tournament', 'screens', 'team', 'ceremony', 'manual', 'online'];
+const files = ['config', 'util', 'input', 'touch', 'audio', 'camera', 'stage', 'fighter', 'fighter-draw', 'referee', 'ai', 'match', 'tournament', 'screens', 'team', 'ceremony', 'manual', 'online', 'regions', 'league'];
 for (const f of files) vm.runInThisContext(fs.readFileSync(path.join(root, 'js', f + '.js'), 'utf8'), { filename: f + '.js' });
 
 vm.runInThisContext(`
@@ -512,8 +516,49 @@ if (mode === 'matches') {
     // 해시가 어긋난 시합은 끝나고 키가 다 왔어도 결과로 치지 않음 (승패 화면·기록으로 안 넘어감)
     const finOk = (() => { const ls = last.A.ls, was = ls.final, d0 = ls.desync; ls.desync = Math.max(0, ls.doneAt); const now = ls.final; ls.desync = d0; return was && !now; })();
     console.log('해시가 어긋난 시합은 결과로 안 침:', finOk ? '좋음' : '실패');
+    // 짐작으로 끝난 시합에 마지막 상대 키가 짐작대로 와서(되감기 없음) 확정되면, 시합 화면은 tick을 거치지 않고 결과로 넘어감
+    //  — 그 전에 확정된 칸(60칸)의 해시를 보내고, 받아 둔 상대 해시와 견줘야 함. 같으면 기록, 다르면 기록하지 않음
+    const endHash = (theirsOf, when = 'before') => {
+      const fake = { done: false, phase: 'fight', t: 0, left: {}, right: {}, fighters: [], rng: netRng(3), clock: 0, gtime: 0, hitstop: 0,
+        update() { this.t++; if (this.t >= 62) this.done = true; }, netForfeit() {} };
+      const sent = [];
+      const ls = new Lockstep({ match: fake, side: 'L', delay: 2, g: 1, send(m) { sent.push(m); } });
+      const feed = (to) => {   // 상대 키(늘 0 — 짐작과 같음)를 칸 to까지
+        while (ls.lastRemote < to) { const f = Math.min(to, ls.lastRemote + 8); ls.receive({ t: 'in', g: 1, f, b: new Array(f - ls.lastRemote).fill(0), a: 36 }); }
+      };
+      for (let i = 0; i < 400 && !fake.done; i++) { ls.sample(0); ls.tick(); feed(ls.frame - 8); }   // 상대 키는 늘 8칸쯤 늦게
+      const pre = ls.tent.has(60) && !ls.final && !sent.some((m) => m.t === 'h' && m.f === 60);
+      const h60 = ls.tent.get(60);
+      if (when === 'before') ls.receive({ t: 'h', g: 1, f: 60, h: theirsOf(h60) });
+      feed(ls.doneAt);                                                 // 끝난 칸까지 키가 옴 — 짐작과 같아 되감지 않음
+      const ready = ls.final && ls.rollTo < 0;
+      const sc = Object.create(OnlineMatchScene), realAdd = NetRecord.add, realGo = Game.go, log = [];
+      Object.assign(sc, { t: 0, ls, hashWait: 0, result: { playerWon: true, leftPoints: [], rightPoints: [] } });
+      NetRecord.add = () => { log.push('기록:' + sent.filter((m) => m.t === 'h' && m.f === 60).length); };
+      Game.go = () => { log.push('결과'); };
+      let waited = '';
+      try {
+        sc.update(CONFIG.STEP);
+        if (when === 'after') {                                         // 상대 해시가 키보다 늦게 옴 — 오기 전에는 결과로 안 넘어감
+          waited = log.join(',');
+          sc.update(CONFIG.STEP);
+          ls.receive({ t: 'h', g: 1, f: 60, h: theirsOf(h60) });
+          sc.update(CONFIG.STEP);
+        } else if (when === 'never') {                                  // 끝내 안 옴 — 2초 기다린 뒤 그대로 결과로
+          for (let i = 0; i < 6 && !log.length; i++) { waited += log.length; sc.update(0.5); }
+        }
+      } finally { NetRecord.add = realAdd; Game.go = realGo; }
+      return { pre, ready, log: log.join(','), desync: ls.desync, waited };
+    };
+    const eqH = endHash((h) => h), neH = endHash((h) => (h ^ 1) >>> 0);
+    const laH = endHash((h) => h, 'after'), lnH = endHash((h) => (h ^ 1) >>> 0, 'after'), nvH = endHash((h) => h, 'never');
+    const endOk = eqH.pre && eqH.ready && eqH.log === '기록:1,결과' && eqH.desync < 0 && neH.pre && neH.ready && neH.log === '' && neH.desync === 60
+      && laH.ready && laH.waited === '' && laH.log === '기록:1,결과' && laH.desync < 0
+      && lnH.ready && lnH.waited === '' && lnH.log === '' && lnH.desync === 60
+      && nvH.ready && nvH.waited === '0000' && nvH.log === '기록:1,결과';
+    console.log('짐작대로 끝난 시합도 끝 칸 해시를 보내고 견줌 (상대 해시가 먼저·나중·안 옴):', endOk ? '좋음' : '실패 (' + JSON.stringify({ eqH, neH, laH, lnH, nvH }) + ')');
     const tablesOk = netTablesSame();
-    if (ok !== N || !caught || !oddOk || !goodOk || !tablesOk || !snd.ok || !finOk) { console.log('실패 — ' + (ok !== N ? '두 기기가 어긋난 시합이 있음' : !caught ? '어긋남을 못 알아챔' : !tablesOk ? '시합 중에 설정 표가 바뀜' : !snd.ok ? '되감을 때 소리가 또 남' : !finOk ? '어긋난 시합을 결과로 침' : '이상한 키 묶음을 걸러 내지 못함')); process.exitCode = 1; }
+    if (ok !== N || !caught || !oddOk || !goodOk || !tablesOk || !snd.ok || !finOk || !endOk) { console.log('실패 — ' + (ok !== N ? '두 기기가 어긋난 시합이 있음' : !caught ? '어긋남을 못 알아챔' : !tablesOk ? '시합 중에 설정 표가 바뀜' : !snd.ok ? '되감을 때 소리가 또 남' : !finOk ? '어긋난 시합을 결과로 침' : !endOk ? '끝 칸 해시를 보내지 않고 결과로 넘어감' : '이상한 키 묶음을 걸러 내지 못함')); process.exitCode = 1; }
   `);
 } else if (mode === 'relay') {
   // 중계 서버를 거친 온라인 — 내 컴퓨터 중계(tools/relay-dev.js)를 띄우고, 게임의 RelayLink 두 개를 진짜 WebSocket으로 이어 시합 N번.
@@ -964,6 +1009,9 @@ if (mode === 'matches') {
       }, (e) => { console.log('실패 —', e && (e.message || (e.constructor && e.constructor.name) + ' ' + JSON.stringify(e))); process.exitCode = 1; }).finally(() => { relay.close(); server.close(); setTimeout(() => process.exit(), 50); });
     });
   });
+} else if (mode === 'league') {
+  require('./league-test')().then((good) => { if (!good) process.exitCode = 1; }, (e) => { console.log('실패 —', e); process.exitCode = 1; })
+    .finally(() => setTimeout(() => process.exit(), 50));
 } else if (mode === 'flow' || mode === 'teamflow') {
   // 전체 화면 흐름을 자동으로 — 개인전: 종목 → 준비 → 대진표 → 소개 → 시합 → 결과 … / 단체전: 대진표 → 팀 표 → 정렬·파이팅 → 시합들 → 정렬 → 결과 …
   vm.runInThisContext(`

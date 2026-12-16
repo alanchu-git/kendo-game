@@ -836,7 +836,7 @@ const PhotoScene = {
     else if (this.k < 1) this.k = 1;
     else if (hitBtn(this.btn, x, y)) this.next();
   },
-  next() { Game.tour = null; Game.go(ModeScene); },
+  next() { Game.quitTour(); Game.go(Account.result ? RecordScene : ModeScene); },   // 랭킹전이면 우승 기록·승단 화면을 거쳐
   drawPhoto(ctx) {
     drawPhotoBG(ctx, this.team);
     const order = this.people.slice().sort((a, b) => a.y - b.y);

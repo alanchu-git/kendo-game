@@ -736,7 +736,7 @@ const TeamBoutScene = {
   },
   onEnd(r) {
     const T = Game.tour, cur = T.cur, m = this.match;
-    if (r.forfeited) { Game.tour = null; Game.go(TitleScene); return; }   // 기권 — 대회를 그만둠
+    if (r.forfeited) { Game.quitTour(); Game.go(TitleScene); return; }   // 기권 — 대회를 그만둠
     const rec = { winner: r.winner === m.left ? 'L' : r.winner === m.right ? 'R' : null, lp: r.leftPoints, rp: r.rightPoints, encho: r.encho };
     if (this.index === 'daihyo') cur.daihyo = rec;
     else cur.bouts[this.index] = rec;
@@ -756,7 +756,7 @@ const TeamResultScene = {
     this.retry = !this.won && !this.cur.daihyo && !!mine && mine.winner !== 'R';
     if (!this.retry) T.finishRound(this.won);
     if (this.won) { Game.recordTeam(T.round); T.retries = 0; }
-    if (T.champion) { Game.teamTitles++; store.set('teamTitles', Game.teamTitles); }
+    if (T.champion) { Game.teamTitles++; store.set('teamTitles', Game.teamTitles); Account.winTour(T); }
     Sound.play(null);
     this.btn = this.retry
       ? { x: 372, y: 640, w: 260, h: 58, primary: true, size: 26, label: '다시 도전' }
@@ -773,12 +773,12 @@ const TeamResultScene = {
     if (hitBtn(this.btn, x, y)) this.next();
     else if (this.quitBtn && hitBtn(this.quitBtn, x, y)) this.quit();
   },
-  quit() { Game.tour = null; Game.go(TitleScene); },
+  quit() { Game.quitTour(); Game.go(TitleScene); },
   next() {
     const T = Game.tour;
     T.cur = null;
     if (this.retry) { T.retries = (T.retries || 0) + 1; Game.go(TeamBoardScene); }   // 같은 상대와 입장·정렬부터 다시
-    else if (!this.won) { Game.tour = null; Game.go(TitleScene); }
+    else if (!this.won) { Game.quitTour(); Game.go(TitleScene); }
     else if (T.champion) Game.go(AwardScene);
     else Game.go(BracketScene);
   },

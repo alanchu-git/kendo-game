@@ -765,7 +765,7 @@ const Net = {
   serial: 0,
   pingT: null,
 
-  me() { return { name: Game.name || '나', dojo: Game.dojo || '', stance: Game.stance }; },
+  me() { return { name: Game.name || '나', dojo: Game.dojo || '', stance: Game.stance, dan: Account.on ? Account.user.dan : 0 }; },   // dan — 손님은 0(안 보임)
   get connected() { return this.state === 'hello' || this.state === 'ready'; },
   makeCode() {
     let s = '';
@@ -837,9 +837,11 @@ const Net = {
   ping() { if (!this.reconnecting) this.send({ t: 'ping', at: performance.now() }); },   // 끊긴 동안 쌓아 두면 다시 이을 때 엉뚱한 값이 됨
   profile(m) {
     return {
-      name: [...String(m.name || '상대')].slice(0, 8).join(''),
-      dojo: [...String(m.dojo || '')].slice(0, 10).join(''),
+      // 글자·정수가 아닌 값은 String()·Number()로 바꾸지 않음 — JSON의 {"toString":1} 같은 값은 바꾸다 오류가 남
+      name: [...(typeof m.name === 'string' && m.name ? m.name : '상대')].slice(0, 8).join(''),
+      dojo: [...(typeof m.dojo === 'string' ? m.dojo : '')].slice(0, 10).join(''),
       stance: netStance(m.stance),
+      dan: Number.isInteger(m.dan) ? clamp(m.dan, 0, 8) : 0,
     };
   },
   onMessage(m) {
@@ -1019,10 +1021,12 @@ const OnlineScene = {
     for (const b of TEXT_BOXES) b.hide();
     const B = [{ id: 'sound', x: 14, y: 12, w: 150, h: 40, label: '' }];
     if (mode === 'menu' || mode === 'join') {
-      NameBox.value = Game.name;
-      DojoBox.value = Game.dojo;
-      NameBox.show({ x: 380, y: 276, w: 250, h: 42 });
-      DojoBox.show({ x: 650, y: 276, w: 250, h: 42 });
+      if (!Account.on) {   // 계정이 있으면 계정 이름·도장 (누르면 내 정보)
+        NameBox.value = Game.name;
+        DojoBox.value = Game.dojo;
+        NameBox.show({ x: 380, y: 276, w: 250, h: 42 });
+        DojoBox.show({ x: 650, y: 276, w: 250, h: 42 });
+      } else [380, 650].forEach((x) => B.push({ id: 'profile', x, y: 276, w: 250, h: 42, label: '' }));
       Object.keys(STANCES).forEach((s, i) => B.push({ id: 'stance', stance: s, x: 433 + i * 142, y: 334, w: 130, h: 40, label: STANCES[s].name }));
       B.push({ id: 'back', x: 14, y: Touch.on ? 62 : 52, w: 150, h: 38, label: '← 종목' });
       if (mode === 'menu') {
@@ -1053,6 +1057,7 @@ const OnlineScene = {
   },
   /* 이름·도장 칸을 저장 — 방을 열거나 들어갈 때(final)는 이름이 비어 있으면 '나' */
   saveProfile(final) {
+    if (Account.on) return;   // 계정 이름·도장은 내 정보에서만 바꿈
     const name = NameBox.value || Game.name || (final ? '나' : '');
     Game.name = [...name].slice(0, 8).join('');
     Game.dojo = [...(DojoBox.value || '')].slice(0, 10).join('');
@@ -1060,8 +1065,7 @@ const OnlineScene = {
     store.set('dojo', Game.dojo);
   },
   setStance(s) {
-    Game.stance = s;
-    store.set('stance', s);
+    Account.setStance(s);   // 계정이면 서버에도
     if (Net.connected) Net.sendProfile();
   },
   cycleStance(d) {
@@ -1121,6 +1125,7 @@ const OnlineScene = {
       switch (b.id) {
         case 'sound': Sound.toggleMute(); break;
         case 'back': this.saveProfile(); Game.go(ModeScene); break;
+        case 'profile': Game.go(ProfileScene); break;
         case 'manual': Manual.open(); break;
         case 'stance': if (!Net.meReady) this.setStance(b.stance); break;
         case 'host': this.host(); break;
@@ -1157,7 +1162,7 @@ const OnlineScene = {
     }
     const touch = Touch.on;
     for (const b of this.buttons) {
-      if (b.id === 'sound') continue;
+      if (b.id === 'sound' || b.id === 'profile') continue;
       let label = b.label, active = false;
       if (b.id === 'stance') active = b.stance === Game.stance;
       if (b.id === 'ready') label = Net.meReady ? '준비 취소' : '준비 완료';
@@ -1175,6 +1180,20 @@ const OnlineScene = {
     const touch = Touch.on;
     brushText(ctx, '선수 이름', 505, 262, 16, { weight: 'normal', color: '#5a4630' });
     brushText(ctx, '도장 이름', 775, 262, 16, { weight: 'normal', color: '#5a4630' });
+    if (Account.on) {   // 계정 이름·도장 — 입력칸 대신 글로
+      const u = Account.user;
+      [[380, `${u.name} · ${danName(u.dan)}`], [650, u.dojo ? u.dojo.name : '무소속']].forEach(([x, text]) => {
+        ctx.save();
+        ctx.fillStyle = hitBtn({ x, y: 276, w: 250, h: 42 }, Game.mouse.x, Game.mouse.y) ? 'rgba(255,250,238,0.8)' : 'rgba(255,250,238,0.55)';
+        roundRect(ctx, x, 276, 250, 42, 8);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(26,20,16,0.25)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.restore();
+        brushText(ctx, text, x + 125, 298, [...text].length > 9 ? 19 : 22);
+      });
+    }
     brushText(ctx, STANCES[Game.stance].desc, 640, 396, touch ? 18 : 15, { weight: 'normal', color: '#4a3826' });
     const lines = mode === 'menu'
       ? ['방을 만들면 4자리 코드가 나옵니다 — 친구에게 알려 주면 바로 겨룰 수 있어요', '방을 만든 사람은 백 도복(왼쪽), 들어온 사람은 청 도복(오른쪽)입니다']
@@ -1217,7 +1236,7 @@ const OnlineScene = {
     [[L, 320, 'white', readyL, Net.side === 'L'], [R, 960, 'blue', readyR, Net.side === 'R']].forEach(([p, x, c, ready, mine]) => {
       brushText(ctx, mine ? '나' : '상대', x, 100, 18, { weight: 'normal', color: mine ? COLORS.red : '#5a4630' });
       brushText(ctx, p.name, x, 150, 48);
-      brushText(ctx, `${COLORS[c].name} 도복${p.dojo ? ' · ' + p.dojo : ''}`, x, 200, 20, { weight: 'normal', color: '#4a3826' });
+      brushText(ctx, `${COLORS[c].name} 도복${p.dojo ? ' · ' + p.dojo : ''}${p.dan ? ' · ' + danName(p.dan) : ''}`, x, 200, 20, { weight: 'normal', color: '#4a3826' });
       brushText(ctx, `${STANCES[p.stance].name} 자세`, x, 230, 20, { weight: 'normal', color: '#4a3826' });
       // 준비 표시는 가운데 쪽에 — 상단·이도류가 머리 위로 든 칼과 겹치지 않게
       const rx = x < 640 ? 492 : 788;
@@ -1242,6 +1261,7 @@ const OnlineMatchScene = {
     const L = side === 'L' ? me : op, R = side === 'L' ? op : me;
     const sl = st.st ? st.st[0] : L.stance, sr = st.st ? st.st[1] : R.stance;   // 방장이 시작 신호에 정해 보낸 자세
     this.result = null;
+    this.hashWait = 0;
     this.menu = false;
     this.armed = false;
     this.quit = false;
@@ -1279,10 +1299,17 @@ const OnlineMatchScene = {
   waitButton: { id: 'leave', x: 832, y: 155, w: 122, h: 40, label: '나가기', primary: true, size: 20 },
   update(dt) {
     this.t += dt;
+    // 끝난 뒤 상대 키가 짐작과 같아 되감기 없이 확정됐으면 tick을 거치지 않으므로, 확정된 칸의 해시를 여기서 먼저 보내고 견줌
+    //  (되감을 것이 남아 있으면 짐작으로 셈한 해시라 보내지 않음 — 아래 tick이 되감은 뒤에 보냄)
+    if (this.result && this.ls.rollTo < 0 && this.ls.desync < 0) this.ls.settle();
     if (this.result && this.ls.final) {   // 짐작으로 끝난 것이면 상대 키가 다 와서 확정될 때까지 (되감겨 다시 이어질 수 있음)
-      NetRecord.add(this.result);
-      Game.go(OnlineResultScene, this.result);
-      return;
+      // 보낸 해시마다 상대 해시가 와서 견줘 봤는지 — 아직이면 2초까지 기다림 (어긋나면 결과로 치지 않음. 끝내 안 오면 그대로 결과로)
+      this.hashWait = this.ls.mine.size ? this.hashWait + dt : 0;
+      if (!this.ls.mine.size || this.hashWait >= 2) {
+        NetRecord.add(this.result);
+        Game.go(OnlineResultScene, this.result);
+        return;
+      }
     }
     if (this.broken) {
       if (confirmPressed() || Input.wasPressed('Escape')) this.out();

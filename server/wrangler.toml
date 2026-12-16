@@ -1,4 +1,4 @@
-# 온라인 대전 중계 서버 (Cloudflare Workers) — server 폴더에서 npx wrangler deploy
+# 온라인 대전 중계 서버 + 랭킹전 서버 (Cloudflare Workers) — server 폴더에서 npx wrangler deploy
 name = "kendo-relay"
 main = "worker.js"
 compatibility_date = "2025-09-01"
@@ -6,11 +6,21 @@ compatibility_date = "2025-09-01"
 #  이게 없으면 두 사람이 함께 끊긴 이어진 방이 70~140초 만에 내려가 메시지 보관함이 사라짐 — 실서버에서 30초는 이어지고 100초는 못 이음을 확인
 compatibility_flags = ["durable_object_io_tasks_prevent_eviction"]
 
+# 온라인 대전 방 — 방 코드마다 하나
 [[durable_objects.bindings]]
 name = "ROOMS"
 class_name = "RoomObject"
 
-# 무료 플랜은 SQLite 저장소를 쓰는 Durable Object만 됨
+# 랭킹전 저장소 (계정·도장·우승 기록) — 온 세상에 하나뿐인 'league'
+[[durable_objects.bindings]]
+name = "LEAGUE"
+class_name = "LeagueObject"
+
+# 무료 플랜은 SQLite 저장소를 쓰는 Durable Object만 됨. 한 번 올린 migrations는 고치지 말고 아래에 새 tag를 붙임
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["RoomObject"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["LeagueObject"]

@@ -61,12 +61,16 @@ body {
   color: rgba(26, 20, 16, 0.4);
   font-weight: normal;
 }
-#code-input {
+#code-input, #rc-input {
   letter-spacing: 0.3em;
   text-transform: uppercase;
 }
-#code-input::placeholder {
+#code-input::placeholder, #rc-input::placeholder {
   letter-spacing: 0;
+}
+/* 아이디·비밀번호는 궁서체 대신 또박또박한 글꼴 (l·1·I 등이 헷갈리지 않게) */
+#login-input, #pw-input, #pw2-input, #pw3-input, #rc-input {
+  font-family: Consolas, 'Courier New', monospace;
 }
 
 noscript {

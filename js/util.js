@@ -53,6 +53,9 @@ const store = {
   set(key, value) {
     try { localStorage.setItem('kendo.' + key, JSON.stringify(value)); } catch (e) { /* 저장 불가 환경 */ }
   },
+  del(key) {
+    try { localStorage.removeItem('kendo.' + key); } catch (e) { /* 저장 불가 환경 */ }
+  },
 };
 
 /* 궁서체 — 윈도우 '궁서', 맥 'GungSeo', 그 외에는 웹 글꼴로 대체 */
