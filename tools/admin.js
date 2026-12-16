@@ -10,9 +10,9 @@
  *
  * 할 일 (이름=값)
  *   find q=…                          아이디·이름 일부로 사람 찾기
- *   user id=…                         한 사람과 최근 우승 50개 (주 번호 week 포함)
+ *   user id=…                         한 사람과 최근 기록 50개 (우승·온라인 승리, 주 번호 week 포함) · 최근 온라인 대전 50개
  *   ban id=… · unban id=…             막기(랭킹에서 숨기고 앞으로 기록 안 함) · 풀기
- *   wipe id=… [week=…]                우승 기록 지우기 (week가 없으면 전부) — 우승 수·단을 다시 셈
+ *   wipe id=… [week=…]                우승·온라인 승리 기록 지우기 (week가 없으면 전부) — 우승 수·단을 다시 셈
  *   rename id=… name=…                선수 이름 고치기
  *   dojos [sido=… sigungu=… q=…]      도장 목록 (선수 수 n)
  *   dojo-rename id=… name=…           도장 이름 고치기
@@ -43,7 +43,7 @@ const base = urlArg ? urlArg.slice(6).replace(/\/+$/, '') : local ? 'http://loca
 // 시각(ms)은 한국 시간으로 바꿔 보여 줌
 const KST = 9 * 3600e3;
 const when = (ms) => new Date(ms + KST).toISOString().replace('T', ' ').slice(0, 16);
-const pretty = (v) => JSON.stringify(v, (k, x) => (['at', 'created', 'dojo_at', 'dojoNext'].includes(k) && typeof x === 'number' && x > 1e12 ? when(x) : x), 2);
+const pretty = (v) => JSON.stringify(v, (k, x) => (['at', 'created', 'ended', 'dojo_at', 'dojoNext'].includes(k) && typeof x === 'number' && x > 1e12 ? when(x) : x), 2);
 
 fetch(base + '/api/admin', { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=UTF-8' }, body: JSON.stringify(body) })
   .then(async (r) => {

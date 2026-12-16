@@ -4,12 +4,15 @@
  *  서버 규칙은 server/league.js (Cloudflare). 내 컴퓨터(localhost)에서는 tools/serve.js가 같은 규칙으로 맡음
  *  - 계정이 없으면 처음에 로그인 화면. '손님으로 하기'를 고르면 예전처럼 이 기기에서만 (랭킹에 안 남음)
  *  - 대회를 시작하면 서버에서 대회 표를 받고, 우승하면 그 표로 기록. 서버는 표마다 한 번만 세고, 너무 빨리 끝난 대회는 받지 않음
+ *  - 온라인 대전은 두 사람 모두 로그인했으면 두 기기가 결과를 알리고, 서로 맞으면 서버가 이긴 사람에게 1점 (Account.duel)
  *  - 비밀번호는 이 기기에서 PBKDF2(20만 번)로 섞어 보냄 — 서버도 원래 비밀번호를 모름
  *  - 아래 LG_ 상수는 server/league.js와 같아야 함 (node tools/sim.js league가 확인)
  */
 const LEAGUE_PROD = 'https://kendo-relay.kendo-relay.workers.dev';   // 중계 서버와 같은 주소 (/api/…)
 const LG_DAN_NEED = [0, 1, 4, 8, 16, 32, 64, 128];   // [n] = n단에서 다음 단까지 필요한 우승 수
-const LG_POINTS = { solo: 5, team: 3 };
+const LG_POINTS = { solo: 10, team: 5, net: 1 };   // 개인전 우승 · 단체전 우승 · 온라인 대전 승리
+const LG_DUEL_DAY = 10;    // 온라인 대전 점수는 하루 10점까지
+const LG_DUEL_PAIR = 5;    // 같은 상대에게 이긴 것은 하루 5번까지
 const LG_PW_ITER = 200000;
 const LG_KST = 9 * 3600e3;
 const LG_LOGIN_RE = /^[a-z0-9_]{4,16}$/;
@@ -18,8 +21,8 @@ const LG_TOKEN_RE = /^[A-Za-z0-9]{32}$/;
 const LG_FILE = location.protocol === 'file:';   // 내려받은 index.html로 연 게임 — 서버가 받지 않으니 손님으로만
 const danName = (d) => (d <= 1 ? '초단' : `${d}단`);
 const PRIVACY = [
-  '모으는 것 — 아이디, 비밀번호(서버도 알아볼 수 없게 섞어서 저장), 선수 이름, 도장, 자세, 단, 우승 기록. 이메일·전화번호는 받지 않습니다.',
-  '쓰는 곳 — 로그인과 랭킹. 랭킹에는 이름·도장·단·우승 수가 누구에게나 보입니다. 기록은 Cloudflare(해외) 서버에 계정을 지울 때까지 둡니다.',
+  '모으는 것 — 아이디, 비밀번호(서버도 알아볼 수 없게 섞어서 저장), 선수 이름, 도장, 자세, 단, 우승 기록, 온라인 대전 승패. 이메일·전화번호는 받지 않습니다.',
+  '쓰는 곳 — 로그인과 랭킹. 랭킹에는 이름·도장·단·우승 수·온라인 승리 수가 누구에게나 보입니다. 기록은 Cloudflare(해외) 서버에 계정을 지울 때까지 둡니다 (온라인 대전 상대는 이틀 뒤 지움).',
   '계정을 지우면 바로 지웁니다 (지난 랭킹의 점수만 \'탈퇴한 선수\'로 남음). 접속 주소(IP)는 무리한 시도를 막는 데만 잠깐 쓰고 저장하지 않습니다.',
 ];
 
@@ -94,12 +97,13 @@ const Account = {
   noticeT: 0,
   stanceSaving: 0,     // 지금 로그인으로 자세를 저장하는 중인 요청 수 — 그동안 받은 옛 정보로 자세를 되돌리지 않음
   stanceLater: false,  // 바꾼 자세를 서버에 아직 못 넣음 (못 보낸 우승이 있거나 인터넷이 끊김) — 다음 대회 시작 때 같이 넣음
-  /* 서버의 내 정보·대회 표를 바꾸는 요청(자세·이름·도장 저장, 대회 시작, 우승 보내기)은 이 줄에 세워 하나씩 보냄.
+  /* 서버의 내 정보·대회 표를 바꾸는 요청(자세·이름·도장 저장, 대회 시작, 우승 보내기, 온라인 대전 결과 알리기)은 이 줄에 세워 하나씩 보냄.
    *  순서가 뒤집히면 새 대회 시작이 앞 대회의 표(못 보낸 우승 포함)를 버리거나, 옛 답이 새 값을 덮음
    *  — 서버는 자세가 바뀌거나 새 대회를 시작하면 열린 표를 버림 */
   q: Promise.resolve(),
   rev: 0,              // 바꾸는 요청을 보낼 때와 답이 올 때마다 +1 — 그사이에 걸친 '내 정보 묻기'(me)의 답은 옛 것일 수 있어 버림
   retryWait: 2500,     // 대회 표를 못 받았을 때 다시 해 보기까지 (ms)
+  duelWaits: [1000, 2000, 3000, 5000, 8000, 12000],   // 온라인 대전에서 이긴 쪽이 상대 기기의 결과를 기다리며 다시 묻는 간격 (모두 31초)
   refreshed: false,
   retrying: false,
   init() {
@@ -323,6 +327,43 @@ const Account = {
       L.state = 'ended';
       lgApi('end', { token: L.token, ticket: L.ticket }).catch(() => {});
     });
+  },
+  /* 온라인 대전 결과 알리기 — 두 사람 모두 로그인했을 때 online.js(netLeague)가 부름. key는 방장이 시합마다 정해 보낸 값.
+   *  서버는 두 기기가 알린 결과가 서로 맞으면 이긴 사람에게 1점 (하루 LG_DUEL_DAY점, 같은 상대에게는 하루 LG_DUEL_PAIR번까지).
+   *  먼저 알린 쪽은 'wait' — 이긴 쪽만 조금씩 기다렸다 다시 물어 결과를 보여 줌 (진 쪽은 알리기만). 같은 알림은 서버가 한 번만 셈.
+   *  돌려주는 상태 { state: 'sending'|'wait'|'later'|'ok'|'no'|'unknown'|'fail', won, pts, msg } — 결과 화면이 이것을 보고 그림.
+   *  'unknown': 답을 못 받음 — 서버가 받았는지 모르고, 상대 기기의 알림으로 점수가 들어갔을 수도 있음 */
+  duel(key, won) {
+    const st = { state: 'sending', won, pts: 0, msg: '' };
+    if (!this.on) { st.state = 'fail'; return st; }
+    const token = this.token, waits = this.duelWaits;
+    let polls = 0, netFails = 0;
+    // 다시 묻기도 줄에 세움 — 그사이 자세 저장 같은 요청과 겹치면 늦게 온 옛 내 정보가 새 값을 덮을 수 있음
+    const again = (ms) => setTimeout(() => this.line(ask), ms);
+    const ask = () => {
+      if (token !== this.token) { st.state = 'fail'; st.msg = '로그인이 바뀌어 이번 시합은 기록되지 않습니다'; return null; }
+      return this.send('duel', { token, key, won }).then((r) => {
+        if (r.state === 'wait') {
+          st.state = 'wait';
+          if (!won) return;
+          if (polls < waits.length) again(waits[polls++]);
+          else { st.state = 'later'; st.msg = '상대 기기의 결과가 아직 오지 않았습니다 — 오면 점수가 들어갑니다'; }
+          return;
+        }
+        st.state = r.state === 'ok' ? 'ok' : 'no';
+        st.pts = r.pts || 0;
+        st.msg = r.msg || '';
+        if (r.user) this.apply(r.user, token);
+      }, (e) => {
+        const lost = e.type === 'net' || e.status >= 500;   // 답을 못 받음 — 같은 알림은 서버가 한 번만 세니 다시 보내도 됨
+        if (lost && netFails < 2) { netFails++; again(this.retryWait); return; }
+        st.state = lost ? 'unknown' : 'fail';
+        st.msg = lost ? '연결이 끊겨 랭킹 기록을 확인하지 못했습니다 — 내 정보에서 확인해 주세요' : e.msg;
+        if (e.status === 401 && token === this.token) this.expired();
+      });
+    };
+    this.line(ask);
+    return st;
   },
 };
 
@@ -1062,19 +1103,21 @@ const ProfileScene = {
     } else brushText(ctx, '가장 높은 단입니다', 300, 290, 18, { align: 'left', weight: 'normal', color: '#4a3826' });
     brushText(ctx, `개인전 우승 ${u.solo}회 · 단체전 우승 ${u.team}회`, 380, 364, 22, { weight: 'normal' });
     const w = u.week || {};
-    brushText(ctx, w.pts ? `이번 주 ${w.pts}점 · ${w.rank}위` : '이번 주 기록 없음 — 우승하면 랭킹에 오릅니다', 380, 402, 20, { weight: 'normal', color: w.pts ? COLORS.red : '#5a4630' });
+    brushText(ctx, w.pts ? `이번 주 ${w.pts}점 · ${w.rank}위` + (w.net ? ` · 온라인 ${w.net}승` : '') : '이번 주 기록 없음 — 우승하거나 온라인에서 이기면 오릅니다', 380, 402, 20, { weight: 'normal', color: w.pts ? COLORS.red : '#5a4630' });
     brushText(ctx, `아이디 ${u.login}`, 380, 440, 16, { weight: 'normal', color: '#7a5a3a' });
     brushText(ctx, '자세', 700, 204, 18, { align: 'left', weight: 'normal', color: '#4a3826' });
     brushText(ctx, STANCES[Game.stance].desc, 910, 290, 14, { weight: 'normal', color: '#4a3826' });
     if (u.dojoNext > Date.now()) brushText(ctx, `도장은 ${kDate(u.dojoNext)}부터 바꿀 수 있습니다`, 1020, 182, 14, { weight: 'normal', color: '#7a5a3a' });
     else brushText(ctx, '도장은 30일에 한 번 바꿀 수 있습니다', 1020, 182, 14, { weight: 'normal', color: '#7a5a3a' });
+    // 개인정보 안내 — 상자 높이는 글 줄 수에 맞춤 (휴대폰은 글이 커서 줄이 늘어남)
+    const ps = Touch.on ? 15 : 14, pEnd = PRIVACY.reduce((y, p) => y + textLines(ctx, p, 940, ps).length * (ps + 7) + 4, 534);
     ctx.save();
     ctx.fillStyle = 'rgba(255,250,238,0.5)';
-    roundRect(ctx, 150, 486, 980, 150, 10);
+    roundRect(ctx, 150, 486, 980, Math.max(150, pEnd - 486), 10);
     ctx.fill();
     ctx.restore();
     brushText(ctx, '개인정보 안내', 170, 506, 17, { align: 'left' });
-    lgPrivacy(ctx, 170, 534, 940, Touch.on ? 15 : 14);
+    lgPrivacy(ctx, 170, 534, 940, ps);
   },
   draw(ctx) {
     if (!Account.on) return;
@@ -1117,7 +1160,7 @@ function weekLabel(d) {
   const rel = ago === 0 ? '이번 주' : ago === 1 ? '지난주' : `${ago}주 전`;
   return `${rel} · ${kDate(d.start)}(월) ~ ${kDate(d.start + 6 * 864e5)}(일)`;
 }
-const RANK_COLS = [['순위', 150], ['이름', 300], ['단', 450], ['도장', 640], ['개인전', 850], ['단체전', 960], ['점수', 1080]];
+const RANK_COLS = [['순위', 140], ['이름', 280], ['단', 420], ['도장', 610], ['개인전', 800], ['단체전', 890], ['온라인', 980], ['점수', 1080]];
 const RankScene = {
   enter() {
     Sound.play('title');
@@ -1211,7 +1254,8 @@ const RankScene = {
     brushText(ctx, dojo, RANK_COLS[3][1], y, [...dojo].length > 14 ? 16 : 18, o);
     brushText(ctx, String(r.solo), RANK_COLS[4][1], y, 19, o);
     brushText(ctx, String(r.team), RANK_COLS[5][1], y, 19, o);
-    brushText(ctx, String(r.pts), RANK_COLS[6][1], y, 22, Object.assign({}, o, { weight: 'bold' }));
+    brushText(ctx, String(r.net || 0), RANK_COLS[6][1], y, 19, o);
+    brushText(ctx, String(r.pts), RANK_COLS[7][1], y, 22, Object.assign({}, o, { weight: 'bold' }));
   },
   draw(ctx) {
     this.layout();
@@ -1232,7 +1276,7 @@ const RankScene = {
     else if (!d) brushText(ctx, '불러오는 중' + '.'.repeat(1 + (Math.floor(this.t * 2) % 3)), 640, 330, 22, { weight: 'normal', color: '#5a4630' });
     else if (!d.rows.length) {
       brushText(ctx, d.week === d.current ? '이번 주에는 아직 우승 기록이 없습니다' : '이 주에는 우승 기록이 없습니다', 640, 300, 24, { weight: 'normal' });
-      if (d.week === d.current) brushText(ctx, '개인전·단체전에서 우승하면 이름이 오릅니다', 640, 340, 19, { weight: 'normal', color: '#5a4630' });
+      if (d.week === d.current) brushText(ctx, '개인전·단체전에서 우승하거나 온라인 대전에서 이기면 이름이 오릅니다', 640, 340, 19, { weight: 'normal', color: '#5a4630' });
     } else {
       const rows = d.rows.slice(this.page * 10, this.page * 10 + 10);
       rows.forEach((r, i) => this.row(ctx, r, 172 + i * 38, r.mine));
@@ -1244,8 +1288,8 @@ const RankScene = {
       if (d.total > d.rows.length) brushText(ctx, `${d.rows.length}위까지 보여 줍니다 (모두 ${d.total}명)`, 1170, 632, 14, { align: 'right', weight: 'normal', color: '#7a5a3a' });
     }
     if (this.loading && d) brushText(ctx, '불러오는 중…', 1170, 96, 15, { align: 'right', weight: 'normal', color: '#7a5a3a' });
-    brushText(ctx, '점수 — 개인전 우승 5점 · 단체전 우승 3점 · 같으면 개인전 우승이 많은 사람, 그다음 먼저 그 점수에 닿은 사람', 640, 676, Touch.on ? 15 : 14, { weight: 'normal', color: '#5a4630' });
-    brushText(ctx, '매주 월요일 0시(한국 시간)에 새로 시작 · 단·도장은 게임 속 기록입니다 (실제 단·소속과 다를 수 있음)', 640, 700, Touch.on ? 15 : 14, { weight: 'normal', color: '#7a5a3a' });
+    brushText(ctx, `점수 — 개인전 우승 ${LG_POINTS.solo}점 · 단체전 우승 ${LG_POINTS.team}점 · 온라인 대전 승리 ${LG_POINTS.net}점 (온라인은 하루 ${LG_DUEL_DAY}점, 같은 상대에게는 하루 ${LG_DUEL_PAIR}번까지)`, 640, 676, Touch.on ? 15 : 14, { weight: 'normal', color: '#5a4630' });
+    brushText(ctx, '같은 점수면 개인전 우승이 많은 사람, 그다음 그 점수에 먼저 닿은 사람 · 매주 월요일 0시(한국 시간)에 새로 시작 · 단·도장은 게임 속 기록', 640, 700, Touch.on ? 15 : 14, { weight: 'normal', color: '#7a5a3a' });
     lgButtons(ctx, this.buttons);
     drawCornerInfo(ctx, this.buttons[0], '');
   },

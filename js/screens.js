@@ -364,7 +364,8 @@ const ModeScene = {
         : ['1대1 개인전 토너먼트', `32명 · ${ROUND_NAMES[0]}부터 결승까지`];
     lines.forEach((l, i) => brushText(ctx, l, cx, b.y + 96 + i * 26, touch ? 19 : 17, { weight: 'normal', color: '#3a2a1c' }));
     const u = Account.on ? Account.user : null;
-    const rec = mode === 'online' ? `전적 — ${NetRecord.text()}`
+    const nr = NetRecord.rec;
+    const rec = mode === 'online' ? (!u ? `전적 — ${NetRecord.text()}` : nr.w + nr.l ? `${NetRecord.text()} · 이기면 +${LG_POINTS.net}점` : `이기면 랭킹 +${LG_POINTS.net}점`)
       : u && (mode === 'team' ? u.team : u.solo) ? `우승 ${mode === 'team' ? u.team : u.solo}회 · 우승하면 +${LG_POINTS[mode]}점`
         : u ? `우승하면 랭킹 +${LG_POINTS[mode]}점` : `최고 기록 — ${Game.bestText(mode)}`;
     brushText(ctx, rec, cx, b.y + 152, touch ? 17 : 15, { weight: 'normal', color: '#7a5a3a' });

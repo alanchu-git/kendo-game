@@ -727,6 +727,14 @@ class RelayLink {
 // ── 온라인 진행 — 방 열기·들어가기, 인사(이름·자세·버전), 준비, 시작 신호, 왕복 시간 ──
 const NET_PROTO = 2;   // 2 — 되감기 (내 키는 2칸 뒤, 상대 키는 짐작했다가 고침)
 const ROOM_CHARS = 'ACDEFHJKLMNPQRTUVWXY34679';   // 헷갈리는 글자(0·O·1·I·B·8·S·5·G·2·Z)는 뺌
+const NET_KEY_RE = /^[A-Za-z0-9]{20}$/;
+/* 시합 열쇠 — 방장이 시합마다 새로 정해 시작 신호에 넣음. 랭킹전 서버가 두 기기의 결과 알림을 한 시합으로 묶는 데 씀 (남이 짐작할 수 없게 무작위 20자) */
+function netKey() {
+  const C = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789', a = new Uint8Array(20);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(a);
+  else for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256);
+  return Array.from(a, (x) => C[x % C.length]).join('');
+}
 /* 상대가 보낸 자세 — STANCES에 직접 있는 이름만 받고 그 밖은 중단 */
 function netStance(s) { return typeof s === 'string' && Object.prototype.hasOwnProperty.call(STANCES, s) ? s : 'chudan'; }
 
@@ -765,7 +773,7 @@ const Net = {
   serial: 0,
   pingT: null,
 
-  me() { return { name: Game.name || '나', dojo: Game.dojo || '', stance: Game.stance, dan: Account.on ? Account.user.dan : 0 }; },   // dan — 손님은 0(안 보임)
+  me() { return { name: Game.name || '나', dojo: Game.dojo || '', stance: Game.stance, dan: Account.on ? Account.user.dan : 0, acct: Account.on }; },   // dan — 손님은 0(안 보임) · acct — 로그인했는지 (둘 다 로그인해야 랭킹 점수)
   get connected() { return this.state === 'hello' || this.state === 'ready'; },
   makeCode() {
     let s = '';
@@ -842,6 +850,7 @@ const Net = {
       dojo: [...(typeof m.dojo === 'string' ? m.dojo : '')].slice(0, 10).join(''),
       stance: netStance(m.stance),
       dan: Number.isInteger(m.dan) ? clamp(m.dan, 0, 8) : 0,
+      acct: m.acct === true,
     };
   },
   onMessage(m) {
@@ -886,7 +895,7 @@ const Net = {
     const hi = this.rtts.slice().sort((a, b) => a - b)[Math.min(this.rtts.length - 1, 5)] || this.rtt;   // 최근 7번 중 느린 편
     const D = netDelay(hi);
     // st: [백(방장), 청] 자세 — 준비 취소·자세 바꾸기와 엇갈려도 두 기기가 이 값으로 같은 선수를 만듦
-    const m = { t: 'start', g: this.g + 1, seed: 1 + Math.floor(Math.random() * 2147483646), D, st: [Game.stance, this.opp ? this.opp.stance : 'chudan'] };
+    const m = { t: 'start', g: this.g + 1, seed: 1 + Math.floor(Math.random() * 2147483646), D, st: [Game.stance, this.opp ? this.opp.stance : 'chudan'], key: netKey() };
     this.send(m);
     this.begin(m);
   },
@@ -894,7 +903,8 @@ const Net = {
     this.g = m.g;
     this.queue = this.queue.filter((q) => q.g === m.g);
     this.meReady = this.oppReady = false;
-    this.start = { g: m.g | 0, seed: m.seed >>> 0, D: clamp(m.D | 0, 1, 20), st: Array.isArray(m.st) ? [netStance(m.st[0]), netStance(m.st[1])] : null };
+    this.start = { g: m.g | 0, seed: m.seed >>> 0, D: clamp(m.D | 0, 1, 20), st: Array.isArray(m.st) ? [netStance(m.st[0]), netStance(m.st[1])] : null,
+      key: typeof m.key === 'string' && NET_KEY_RE.test(m.key) ? m.key : '' };
   },
   attachGame(ls) {
     this.game = ls;
@@ -961,6 +971,41 @@ const NetRecord = {
   },
   text() { return this.rec.w + this.rec.l ? `${this.rec.w}승 ${this.rec.l}패` : '아직 없음'; },
 };
+
+/* 온라인 시합 결과를 랭킹전에 알림 — 두 사람 모두 로그인했을 때만 (손님이 끼면 점수 없음). 비긴 시합·자동 시험은 알리지 않음.
+ *  돌려준 상태는 결과 화면이 보여 줌 (Account.duel) */
+function netLeague(key, r) {
+  if (!r || r.draw || Game.auto) return null;
+  if (!Account.on) return { state: 'guest' };
+  if (!Net.opp || !Net.opp.acct) return { state: 'opp-guest' };
+  if (!key) return null;
+  return Account.duel(key, !!r.playerWon);
+}
+/* 결과 화면의 랭킹 줄 — 이긴 쪽에만 { text, color } */
+function netLeagueText(r) {
+  const s = r && r.league, ink = '#5a4630';
+  if (!s || !r.playerWon) return { text: '', color: ink };
+  switch (s.state) {
+    case 'guest': return { text: `로그인하면 온라인 대전 승리도 랭킹 +${LG_POINTS.net}점이 됩니다`, color: ink };
+    case 'opp-guest': return { text: '상대가 손님이라 이번 승리는 랭킹에 기록되지 않습니다', color: ink };
+    case 'sending': return { text: '랭킹에 기록하는 중…', color: ink };
+    case 'wait': return { text: '상대 기기의 결과를 기다리는 중…', color: ink };
+    case 'ok': {
+      if (!s.pts) break;
+      const w = Account.on && Account.user.week;
+      return { text: `랭킹 +${s.pts}점` + (w && w.pts ? ` · 이번 주 ${w.pts}점 ${w.rank}위` : ''), color: COLORS.red };
+    }
+    case 'later': case 'unknown': return { text: s.msg, color: ink };   // 아직 모름 — 점수가 들어갈 수도 있어 빨간 글이 아님
+  }
+  return { text: s.msg || '이번 승리는 랭킹에 기록되지 않았습니다', color: COLORS.red };
+}
+/* 준비 화면 오른쪽 위 — 이번 시합이 랭킹에 기록되는지 */
+function netVersusLine() {
+  if (Game.auto) return '';
+  if (!Account.on) return '손님 — 랭킹에 기록되지 않습니다';
+  if (!Net.opp || !Net.opp.acct) return '상대가 손님이라 이번 시합은 랭킹에 기록되지 않습니다';
+  return `랭킹전 — 이기면 +${LG_POINTS.net}점 (온라인은 하루 ${LG_DUEL_DAY}점까지)`;
+}
 
 const CodeBox = new TextBox('code-input');
 CodeBox.onEnter = () => { if (Game.scene === OnlineScene) OnlineScene.join(); };
@@ -1249,6 +1294,8 @@ const OnlineScene = {
     drawFighter(ctx, this.vsCam, this.fR);
     const hint = Net.meReady ? (Net.oppReady ? '곧 시작합니다' : '상대가 준비하기를 기다리는 중' + netDots(this.t)) : Net.oppReady ? '상대는 준비됐습니다 — 준비 완료를 누르면 시작' : '자세를 고르고 준비 완료를 누르세요';
     brushText(ctx, hint, 640, 526, 19, { weight: 'normal', color: '#4a3826', stroke: 'rgba(239,230,210,0.9)', strokeWidth: 5 });
+    const lg = netVersusLine();
+    if (lg) brushText(ctx, lg, CONFIG.W - 24, 74, 15, { align: 'right', weight: 'normal', color: '#5a4630' });
     if (Net.reconnecting || Net.oppAway) brushText(ctx, Net.reconnecting ? '중계 서버에 다시 붙는 중' + netDots(this.t) : '상대가 잠깐 다른 화면에 있습니다', CONFIG.W - 24, 700, 15, { align: 'right', weight: 'normal', color: COLORS.red });
     else if (Net.rtt) brushText(ctx, `연결 ${Math.round(Net.rtt)}ms`, CONFIG.W - 24, 700, 15, { align: 'right', weight: 'normal', color: '#7a6448' });
   },
@@ -1261,6 +1308,7 @@ const OnlineMatchScene = {
     const L = side === 'L' ? me : op, R = side === 'L' ? op : me;
     const sl = st.st ? st.st[0] : L.stance, sr = st.st ? st.st[1] : R.stance;   // 방장이 시작 신호에 정해 보낸 자세
     this.result = null;
+    this.key = st.key || '';   // 랭킹전에 결과를 알릴 때 쓰는 시합 열쇠 (방장이 정함)
     this.hashWait = 0;
     this.menu = false;
     this.armed = false;
@@ -1306,6 +1354,7 @@ const OnlineMatchScene = {
       // 보낸 해시마다 상대 해시가 와서 견줘 봤는지 — 아직이면 2초까지 기다림 (어긋나면 결과로 치지 않음. 끝내 안 오면 그대로 결과로)
       this.hashWait = this.ls.mine.size ? this.hashWait + dt : 0;
       if (!this.ls.mine.size || this.hashWait >= 2) {
+        this.result.league = netLeague(this.key, this.result);   // 두 사람 모두 로그인했으면 랭킹전에 알림
         NetRecord.add(this.result);
         Game.go(OnlineResultScene, this.result);
         return;
@@ -1434,6 +1483,8 @@ const OnlineResultScene = {
     ResultScene.marks(ctx, r.playerPoints, 640 - 150, 486, -1);
     ResultScene.marks(ctx, r.oppPoints, 640 + 150, 486, 1);
     if (r.encho) brushText(ctx, '연장 승부', 640, 486, 18, { weight: 'normal', color: '#5a4630' });
+    const lg = netLeagueText(r);
+    if (lg.text) brushText(ctx, lg.text, 640, 522, 18, { weight: lg.color === COLORS.red ? 'bold' : 'normal', color: lg.color });
     const lost = this.lost;
     brushText(ctx, lost ? Net.error || '상대와 연결이 끊어졌습니다' : `온라인 전적 — ${NetRecord.text()}`, 640, 556, 19, { weight: 'normal', color: lost ? COLORS.red : '#5a4630' });
     for (const b of this.buttons) drawButton(ctx, b, hitBtn(b, Game.mouse.x, Game.mouse.y));

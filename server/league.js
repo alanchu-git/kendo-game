@@ -11,6 +11,7 @@
  *  signup login logout me profile password recover delete  계정
  *  dojos                                                     한 지역의 도장 목록
  *  start win end                                             대회 표(시작) · 우승 기록 · 탈락
+ *  duel                                                      온라인 대전 결과 (두 사람이 알린 결과가 맞으면 이긴 사람에게 1점)
  *  rank                                                      주간 랭킹
  *  admin                                                     관리 (서버에 ADMIN_KEY가 있을 때만)
  */
@@ -19,7 +20,12 @@ import { REGIONS } from './regions.js';
 export const LEAGUE_PROTO = 1;
 export const STANCE_IDS = ['chudan', 'jodan', 'nito'];
 export const MODES = ['solo', 'team'];
-export const POINTS = { solo: 5, team: 3 };               // 개인전 우승 5점, 단체전 우승 3점
+export const POINTS = { solo: 10, team: 5, net: 1 };      // 개인전 우승 10점, 단체전 우승 5점, 온라인 대전 승리 1점
+export const DUEL_DAY = 10;                               // 온라인 대전 점수는 한 사람이 하루(한국 시간)에 10점까지
+export const DUEL_PAIR = 5;                               // 같은 상대에게 이긴 것은 하루 5번까지 점수 (계정 둘로 혼자 쌓는 것을 줄이려고)
+export const DUEL_LIFE = 3600e3;                          // 두 사람의 결과 알림이 한 시간 안에 모여야 함
+export const DUEL_HOUR = 60;                              // 한 사람이 한 시간에 새로 알릴 수 있는 시합 수 (사람이 친 시합으로는 넘을 수 없는 값)
+export const DB_VER = 2;                                  // 저장소 판 — League.migrate
 export const DAN_NEED = [0, 1, 4, 8, 16, 32, 64, 128];   // [n] = n단에서 다음 단까지 필요한 우승 수 (8단이 끝)
 export const DAN_MAX = 8;
 export const MIN_TOUR = { solo: 60e3, team: 60e3 };       // 이보다 빨리 끝난 대회는 기록하지 않음 (가장 빠른 사람도 못 넘는 값)
@@ -36,6 +42,8 @@ const WEEK = 7 * 864e5, KST = 9 * 3600e3, MONDAY0 = 4 * 864e5;   // 1970-01-05(�
 /* 주 번호 — 한국 시간 월요일 0시에 바뀜 */
 export const weekOf = (ms) => Math.floor((ms + KST - MONDAY0) / WEEK);
 export const weekStart = (w) => w * WEEK + MONDAY0 - KST;
+/* 그날(한국 시간) 0시 */
+export const dayStart = (ms) => Math.floor((ms + KST) / 864e5) * 864e5 - KST;
 /* 우승 수 → 단. 단마다 그 단에서 DAN_NEED[단]번 우승하면 다음 단 (1단 1번, 2단 4번, …, 7단 128번 — 8단까지 모두 253번) */
 export function danOf(total) {
   let dan = 1, have = Math.max(0, total | 0);
@@ -108,13 +116,36 @@ CREATE TABLE IF NOT EXISTS wins (
 );
 CREATE INDEX IF NOT EXISTS wins_week ON wins(week, user_id);
 CREATE INDEX IF NOT EXISTS wins_user ON wins(user_id);
+CREATE TABLE IF NOT EXISTS duels (
+  key TEXT PRIMARY KEY,
+  a INTEGER NOT NULL,
+  ra INTEGER NOT NULL,
+  b INTEGER NOT NULL DEFAULT 0,
+  rb INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL,
+  state TEXT NOT NULL DEFAULT 'open',
+  why TEXT NOT NULL DEFAULT '',
+  winner INTEGER NOT NULL DEFAULT 0,
+  loser INTEGER NOT NULL DEFAULT 0,
+  ended INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS duels_a ON duels(a, created);
+CREATE INDEX IF NOT EXISTS duels_b ON duels(b, created);
+CREATE INDEX IF NOT EXISTS duels_win ON duels(winner, loser, ended);
+CREATE TABLE IF NOT EXISTS meta (
+  k TEXT PRIMARY KEY,
+  v INTEGER NOT NULL
+);
 `;
+/* 온라인 대전(duels) — 시합 하나에 한 줄. 먼저 알린 사람이 a(결과 ra: 1 이김·0 짐), 나중에 알린 사람이 b.
+ *  b가 오면 바로 정함: state 'ok'(이긴 사람 winner에게 1점 — wins에 mode 'net'으로) · 'no'(까닭 why). 이틀 뒤 지움 */
 
 // ── 글자 규칙 ──
 const LOGIN_RE = /^[a-z0-9_]{4,16}$/;
 const PW_RE = /^[0-9a-f]{64}$/;                   // 기기에서 섞어 온 비밀번호
 const TOKEN_RE = /^[A-Za-z0-9]{32}$/;
 const TICKET_RE = /^[A-Za-z0-9]{20}$/;
+const DUEL_RE = /^[A-Za-z0-9]{20}$/;               // 온라인 시합 열쇠 — 방장이 시합마다 정해 두 기기에 보냄
 const TEXT_RE = /^[가-힣A-Za-z0-9 ]+$/;           // 이름·도장 이름에 쓸 수 있는 글자 (낱자 ㄱ·ㅏ 등은 안 됨)
 const TOKEN_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 const RC_CHARS = 'ACDEFHJKLMNPQRTUVWXY34679';      // 복구 코드 — 헷갈리는 글자(0·O·1·I·B·8·S·5·G·2·Z)는 뺌
@@ -165,6 +196,15 @@ class Fail {
 const fail = (status, code, msg) => { throw new Fail(status, code, msg); };
 const AUTH_MSG = '아이디나 비밀번호가 맞지 않습니다';
 const SESSION_MSG = '로그인이 풀렸습니다 — 다시 로그인해 주세요';
+/* 온라인 대전 점수를 주지 않은 까닭 — 화면은 이긴 쪽에만 보여 줌 */
+const DUEL_WHY = {
+  disagree: '두 기기의 결과가 달라 이번 시합은 기록하지 않았습니다',
+  banned: '기록이 막힌 계정이 있어 이번 시합은 기록하지 않았습니다',
+  old: '시합이 끝난 지 오래돼 기록하지 않았습니다',
+  day: `온라인 대전 점수는 하루 ${DUEL_DAY}점까지입니다 — 내일 다시 받을 수 있어요`,
+  pair: `같은 상대에게 이긴 것은 하루 ${DUEL_PAIR}번까지 점수가 됩니다`,
+  gone: '상대가 계정을 지워 기록하지 않았습니다',
+};
 
 export class League {
   /* io: { db, now(), adminKey } — db: { exec(sql), all(sql, ...값), one(sql, ...값), run(sql, ...값), tx(fn) } (모두 바로 끝나는 함수) */
@@ -176,6 +216,22 @@ export class League {
     this.cache = new Map();     // 주 번호 → 그 주 순위 (우승·이름 바꾸기 등이 있으면 버림)
     this.cleanAt = 0;
     this.db.exec(SCHEMA);
+    this.migrate();
+  }
+
+  /* 저장소 고치기 — meta의 판 번호로 한 번씩만
+   *  2 (2026-12-16): 점수를 개인전 5→10, 단체전 3→5로 — 이미 쌓인 우승도 새 점수로 (랭킹전을 연 첫 주라 섞이지 않게) */
+  migrate() {
+    const row = this.db.one("SELECT v FROM meta WHERE k = 'ver'");
+    const ver = row ? row.v : 1;
+    if (ver >= DB_VER) return;
+    this.db.tx(() => {
+      if (ver < 2) {
+        this.db.run("UPDATE wins SET pts = 10 WHERE mode = 'solo'");
+        this.db.run("UPDATE wins SET pts = 5 WHERE mode = 'team'");
+      }
+      this.db.run("INSERT OR REPLACE INTO meta (k, v) VALUES ('ver', ?)", DB_VER);
+    });
   }
 
   /* 요청 하나 — meta: { ip } */
@@ -203,7 +259,7 @@ export class League {
     if (!e || now - e.t > windowMs) { e = { t: now, n: 0, w: windowMs }; this.rates.set(k, e); }
     if (++e.n > max) fail(429, 'rate', msg);
   }
-  /* 한 시간에 한 번 — 오래된 횟수·로그인·대회 표를 치움 */
+  /* 한 시간에 한 번 — 오래된 횟수·로그인·대회 표·온라인 대전 줄을 치움 */
   tidy() {
     const now = this.now();
     if (now - this.cleanAt < 3600e3) return;
@@ -212,6 +268,7 @@ export class League {
     this.db.run('DELETE FROM sessions WHERE seen < ?', now - SESSION_LIFE);
     this.db.run("DELETE FROM tickets WHERE created < ? AND state <> 'open'", now - 2 * TICKET_LIFE);
     this.db.run("UPDATE tickets SET state = 'expired', ended = ? WHERE state = 'open' AND created < ?", now, now - TICKET_LIFE);
+    this.db.run('DELETE FROM duels WHERE created < ?', now - 2 * 864e5);   // 하루 한도는 그날 줄만 봄
   }
   dirty(all) {
     if (all) this.cache.clear();
@@ -305,6 +362,39 @@ export class League {
   }
   done(r) { if (r && r.err) fail(...r.err); return r; }
 
+  /* 온라인 대전 — 두 사람의 결과가 모임. 점수를 줄지 정하고 그 줄을 고쳐 돌려줌 (tx 안) */
+  settleDuel(d, now) {
+    let why = '', winner = 0, loser = 0, W = null;
+    if (d.ra === d.rb) why = 'disagree';   // 둘 다 이겼다 · 둘 다 졌다
+    else {
+      winner = d.ra ? d.a : d.b;
+      loser = d.ra ? d.b : d.a;
+      W = this.db.one('SELECT * FROM users WHERE id = ?', winner);
+      const Lu = this.db.one('SELECT banned FROM users WHERE id = ?', loser);
+      const day0 = dayStart(now);
+      if (!W || !Lu) why = 'gone';
+      else if (W.banned || Lu.banned) why = 'banned';
+      else if (now - d.created > DUEL_LIFE) why = 'old';
+      else if (this.db.one("SELECT COUNT(*) AS n FROM wins WHERE user_id = ? AND mode = 'net' AND at >= ?", winner, day0).n >= DUEL_DAY) why = 'day';
+      else if (this.db.one("SELECT COUNT(*) AS n FROM duels WHERE winner = ? AND loser = ? AND state = 'ok' AND ended >= ?", winner, loser, day0).n >= DUEL_PAIR) why = 'pair';
+    }
+    if (!why) {
+      const dj = W.dojo_id ? this.db.one('SELECT name, sigungu FROM dojos WHERE id = ?', W.dojo_id) : null;
+      this.db.run('INSERT INTO wins (user_id, mode, pts, at, week, took, name, dojo, area, dan, stance) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        W.id, 'net', POINTS.net, now, weekOf(now), now - d.created, W.name, dj ? dj.name : '', dj ? dj.sigungu : '', danOf(W.solo + W.team).dan, W.stance);
+      this.dirty();
+    }
+    const state = why ? 'no' : 'ok';
+    this.db.run('UPDATE duels SET state = ?, why = ?, winner = ?, loser = ?, ended = ? WHERE key = ?', state, why, winner, loser, now, d.key);
+    return Object.assign(d, { state, why, winner, loser, ended: now });
+  }
+  /* 온라인 대전 줄 → 알린 사람 me에게 보낼 답 */
+  duelReply(d, me) {
+    if (d.state === 'open') return { state: 'wait' };
+    if (d.state === 'ok') return { state: 'ok', pts: d.winner === me ? POINTS.net : 0, user: this.userPayload(me) };
+    return { state: 'no', why: d.why, msg: DUEL_WHY[d.why] || '이번 시합은 랭킹에 기록되지 않습니다' };
+  }
+
   /* 화면에 보낼 내 정보 */
   userPayload(id) {
     const u = this.db.one('SELECT u.*, d.sido AS dsido, d.sigungu AS dsigungu, d.name AS dname FROM users u LEFT JOIN dojos d ON d.id = u.dojo_id WHERE u.id = ?', id);
@@ -315,19 +405,19 @@ export class League {
       dan: dn.dan, danHave: dn.have, danNeed: dn.need, solo: u.solo, team: u.team,
       dojo: u.dojo_id && u.dname ? { id: u.dojo_id, sido: u.dsido, sigungu: u.dsigungu, name: u.dname } : null,
       dojoNext: u.dojo_at ? u.dojo_at + DOJO_WAIT : 0,
-      week: { id: w, pts: row ? row.pts : 0, rank: row ? row.rank : 0, solo: row ? row.solo : 0, team: row ? row.team : 0 },
+      week: { id: w, pts: row ? row.pts : 0, rank: row ? row.rank : 0, solo: row ? row.solo : 0, team: row ? row.team : 0, net: row ? row.net : 0 },
       banned: !!u.banned, created: u.created,
     };
   }
 
-  /* 한 주의 순위 전체 — 점수 → 개인전 우승 수 → 그 점수에 먼저 닿은 사람(그 주 마지막 우승이 이른 사람) 순.
-   *  이번 주는 지금의 이름·도장·단으로, 지난 주는 그 주 마지막 우승 때의 이름·도장·단으로 보임 */
+  /* 한 주의 순위 전체 — 점수 → 개인전 우승 수 → 그 점수에 먼저 닿은 사람(그 주 마지막 기록이 이른 사람) 순. 온라인 대전 승리도 한 줄씩(mode 'net').
+   *  이번 주는 지금의 이름·도장·단으로, 지난 주는 그 주 마지막 기록(우승·온라인 승리) 때의 이름·도장·단으로 보임 */
   ranking(w) {
     const cur = weekOf(this.now()) === w;
     const c = this.cache.get(w);
     if (c && c.cur === cur) return c.list;
-    // 묶음 안에서 MAX(at)가 하나뿐이면 w.name 같은 낱 칸은 그 줄(그 주 마지막 우승)의 값 — SQLite 규칙
-    const rows = this.db.all(`SELECT w.user_id AS uid, SUM(w.mode = 'solo') AS solo, SUM(w.mode = 'team') AS team, SUM(w.pts) AS pts, MAX(w.at) AS last,
+    // 묶음 안에서 MAX(at)가 하나뿐이면 w.name 같은 낱 칸은 그 줄(그 주 마지막 기록)의 값 — SQLite 규칙
+    const rows = this.db.all(`SELECT w.user_id AS uid, SUM(w.mode = 'solo') AS solo, SUM(w.mode = 'team') AS team, SUM(w.mode = 'net') AS net, SUM(w.pts) AS pts, MAX(w.at) AS last,
         w.name AS wname, w.dojo AS wdojo, w.area AS warea, w.dan AS wdan,
         u.name AS uname, u.solo + u.team AS total, d.name AS udojo, d.sigungu AS uarea
       FROM wins w LEFT JOIN users u ON u.id = w.user_id LEFT JOIN dojos d ON d.id = u.dojo_id
@@ -335,7 +425,7 @@ export class League {
     const list = rows.map((r, i) => {
       const live = cur && r.uname != null;
       return {
-        rank: i + 1, uid: r.uid, solo: r.solo, team: r.team, pts: r.pts,
+        rank: i + 1, uid: r.uid, solo: r.solo, team: r.team, net: r.net, pts: r.pts,
         name: live ? r.uname : r.wname,
         dojo: live ? r.udojo || '' : r.wdojo,
         area: live ? r.uarea || '' : r.warea,
@@ -491,6 +581,9 @@ const ROUTES = {
       this.db.run("UPDATE wins SET user_id = -user_id, name = ?, dojo = '', area = '', dan = 0, stance = '' WHERE user_id = ?", GONE_NAME, u.id);   // 점수만 남김
       this.db.run('DELETE FROM sessions WHERE user_id = ?', u.id);
       this.db.run('DELETE FROM tickets WHERE user_id = ?', u.id);
+      this.db.run(`UPDATE duels SET why = CASE WHEN state = 'open' THEN 'gone' ELSE why END, state = CASE WHEN state = 'open' THEN 'no' ELSE state END,
+        a = CASE WHEN a = ? THEN 0 ELSE a END, b = CASE WHEN b = ? THEN 0 ELSE b END,
+        winner = CASE WHEN winner = ? THEN 0 ELSE winner END, loser = CASE WHEN loser = ? THEN 0 ELSE loser END WHERE a = ? OR b = ?`, u.id, u.id, u.id, u.id, u.id, u.id);
       this.db.run('DELETE FROM users WHERE id = ?', u.id);
       this.dirty(true);
       return { ok: true };
@@ -564,6 +657,32 @@ const ROUTES = {
     });
   },
 
+  /* 온라인 대전 결과 — { token, key, won } → { state: 'wait' } | { state: 'ok', pts, user } | { state: 'no', why, msg }
+   *  key: 방장이 시합마다 정해 두 기기에 보낸 무작위 값(20자). 두 계정이 같은 key로 서로 반대 결과(이김·짐)를 알리면 이긴 사람에게 1점.
+   *  먼저 알린 쪽은 'wait' — 같은 요청을 다시 보내면 정해진 결과를 받음 (몇 번을 보내도 한 번만 셈).
+   *  손님은 알릴 수 없으니 손님과 겨룬 시합은 점수가 없음. 점수를 주지 않는 까닭은 DUEL_WHY */
+  async duel(b) {
+    const th = await this.tokenHash(b);
+    if (typeof b.key !== 'string' || !DUEL_RE.test(b.key) || typeof b.won !== 'boolean') fail(400, 'bad', '요청이 잘못됐습니다');
+    const won = b.won ? 1 : 0;
+    return this.db.tx(() => {
+      const now = this.now(), u = this.sessionUser(th, now);
+      const d = this.db.one('SELECT * FROM duels WHERE key = ?', b.key);
+      // 다시 보냄(같은 사람)이거나 이미 정해짐 — 지금 상태만 (나중에 다른 결과를 보내도 바꾸지 않음)
+      if (d && (d.a === u.id || d.b === u.id || d.state !== 'open')) return this.duelReply(d, u.id);
+      // 새로 알리는 시합 — 먼저 알리든 나중에 알리든 한 사람이 한 시간에 DUEL_HOUR개까지 (나중에 알린 시합은 그 자리에서 정해지므로 ended로 셈)
+      const hour = now - 3600e3;
+      const n = this.db.one('SELECT COUNT(*) AS n FROM duels WHERE (a = ? AND created > ?) OR (b = ? AND ended > ?)', u.id, hour, u.id, hour).n;
+      if (n >= DUEL_HOUR) fail(429, 'rate', '온라인 대전 기록을 너무 많이 보냈습니다 — 잠시 뒤에 다시 해 주세요');
+      if (!d) {
+        this.db.run('INSERT INTO duels (key, a, ra, created) VALUES (?, ?, ?, ?)', b.key, u.id, won, now);
+        return { state: 'wait' };
+      }
+      this.db.run('UPDATE duels SET b = ?, rb = ? WHERE key = ?', u.id, won, d.key);
+      return this.duelReply(this.settleDuel(Object.assign(d, { b: u.id, rb: won }), now), u.id);
+    });
+  },
+
   /* 주간 랭킹 — { week?, token? } → { week, current, first, start, rows, total, me } */
   async rank(b) {
     const th = typeof b.token === 'string' && TOKEN_RE.test(b.token) ? await sha('s:' + b.token) : null;
@@ -574,7 +693,7 @@ const ROUTES = {
     let meId = 0;
     if (th) { const s = this.db.one('SELECT user_id FROM sessions WHERE hash = ? AND seen >= ?', th, now - SESSION_LIFE); if (s) meId = s.user_id; }   // 풀린 로그인은 손님으로
     const list = this.ranking(w);
-    const strip = (r) => ({ rank: r.rank, name: r.name, dojo: r.dojo, area: r.area, dan: r.dan, solo: r.solo, team: r.team, pts: r.pts, mine: r.uid === meId });
+    const strip = (r) => ({ rank: r.rank, name: r.name, dojo: r.dojo, area: r.area, dan: r.dan, solo: r.solo, team: r.team, net: r.net, pts: r.pts, mine: r.uid === meId });
     const mine = meId ? list.find((r) => r.uid === meId) : null;
     return { week: w, current: cur, first, start: weekStart(w), rows: list.slice(0, RANK_ROWS).map(strip), total: list.length, me: mine ? strip(mine) : null };
   },
@@ -607,11 +726,12 @@ const ADMIN = {
     return { users: this.db.all(`SELECT u.id, u.login, u.name, d.name AS dojo, d.sigungu AS area, u.solo, u.team, u.banned, u.created
       FROM users u LEFT JOIN dojos d ON d.id = u.dojo_id WHERE u.login LIKE ? ESCAPE '\\' OR u.name LIKE ? ESCAPE '\\' ORDER BY u.id DESC LIMIT 50`, likeOf(b.q), likeOf(b.q)) };
   },
-  /* 한 사람과 최근 우승 50개 — { id } */
+  /* 한 사람과 최근 우승 50개·최근 이틀 온라인 대전 50개 — { id } (온라인 대전은 같은 상대와 자꾸 겨뤄 점수를 쌓는지 볼 때) */
   user(b) {
     const u = userOr404(this.db, b.id);
     return { user: { id: u.id, login: u.login, name: u.name, dojo_id: u.dojo_id, solo: u.solo, team: u.team, banned: u.banned, created: u.created },
-      wins: this.db.all('SELECT id, mode, pts, at, week, took, hidden FROM wins WHERE user_id = ? ORDER BY at DESC LIMIT 50', u.id) };
+      wins: this.db.all('SELECT id, mode, pts, at, week, took, hidden FROM wins WHERE user_id = ? ORDER BY at DESC LIMIT 50', u.id),
+      duels: this.db.all('SELECT a, ra, b, rb, created, state, why, winner, loser FROM duels WHERE a = ? OR b = ? ORDER BY created DESC LIMIT 50', u.id, u.id) };
   },
   /* 막기 — { id }. 랭킹에서 숨기고 앞으로의 우승을 기록하지 않음 */
   ban(b, now) {

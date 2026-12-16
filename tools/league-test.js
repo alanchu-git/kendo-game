@@ -4,10 +4,12 @@
  *    주 번호·단 계산·게임과 같은 값 · 가입 규칙(아이디·이름·도장·욕설·예약어·같은 도장 이름) · 비밀번호 잠금·접속 횟수 제한 · 로그인 기기 수
  *    · 내 정보 바꾸기(도장 30일) · 비밀번호 바꾸기·찾기 · 대회 표(너무 빠름·하루 지남·두 번 보냄·새 대회·자세 바꿈·탈락) · 253번 우승 → 8단
  *    · 순위(점수 → 개인전 우승 → 먼저 닿은 사람) · 지난 주는 그때 이름 · 100위 밖 내 순위 · 계정 지우기 · 관리 일 · 비밀 값을 그대로 저장하지 않음
+ *  1-2 온라인 대전 — 같은 열쇠로 두 사람이 알린 결과가 맞으면 이긴 사람에게 1점 · 맞지 않음 · 셋째 사람 · 하루 10점 · 같은 상대 5번
+ *    · 한 시간 넘음 · 막힌 계정 · 한 시간 60개 · 계정을 지운 상대 · 치우기 · 옛 점수를 새 점수로(저장소 판 번호)
  *  2 HTTP — 내 컴퓨터 서버(tools/league-dev.js)의 주소 막기·OPTIONS·없는 요청·너무 긴 본문
  *  3 Cloudflare 쪽(server/worker.js) — 가짜 Durable Object(Node SQLite)로 이어 같은 흐름이 도는지
  *  4 게임 화면 — 로그인 화면 → 계정 만들기(도장 새로 넣기) → 복구 코드 → 대회 → 우승 기록·승단 → 랭킹 → 내 정보(이름·도장·자세·비밀번호)
- *    → 로그아웃·로그인 → 인터넷이 끊겼던 우승 다시 보내기 → 로그인 풀림 → 비밀번호 찾기 → 계정 지우기 → 손님
+ *    → 온라인 대전 결과 알리기(상대 기기는 API로 흉내) → 로그아웃·로그인 → 인터넷이 끊겼던 우승 다시 보내기 → 로그인 풀림 → 비밀번호 찾기 → 계정 지우기 → 손님
  */
 const path = require('path'), http = require('http'), crypto = require('crypto'), vm = require('vm');
 const { pathToFileURL } = require('url');
@@ -172,14 +174,14 @@ async function rules() {
   t = await ok('start', { token: A, mode: 'solo' }, '대회 시작');
   now += 61e3;
   let w = await ok('win', { token: A, ticket: t.ticket }, '우승');
-  check(w.win.pts === 5 && eq(w.promoted, { from: 1, to: 2 }) && w.user.solo === 1 && w.user.dan === 2 && w.user.week.pts === 5 && w.user.week.rank === 1, '첫 우승 → 2단 ' + JSON.stringify(w));
+  check(w.win.pts === 10 && eq(w.promoted, { from: 1, to: 2 }) && w.user.solo === 1 && w.user.dan === 2 && w.user.week.pts === 10 && w.user.week.rank === 1, '첫 우승 → 2단 ' + JSON.stringify(w));
   w = await ok('win', { token: A, ticket: t.ticket }, '같은 표 다시 (답을 못 받은 것처럼)');
-  check(w.again && w.user.solo === 1 && w.promoted === null && w.win.pts === 5, '같은 표는 한 번만 셈');
+  check(w.again && w.user.solo === 1 && w.promoted === null && w.win.pts === 10, '같은 표는 한 번만 셈');
   const t1 = await ok('start', { token: A, mode: 'team' }, '대회 A'), t2 = await ok('start', { token: A, mode: 'team' }, '대회 B');
   now += 61e3;
   await bad('win', { token: A, ticket: t1.ticket }, 409, 'ticket', '새 대회를 시작해 버려진 표');
   w = await ok('win', { token: A, ticket: t2.ticket }, '단체전 우승');
-  check(w.win.pts === 3 && w.user.team === 1 && w.user.week.pts === 8, '단체전 3점');
+  check(w.win.pts === 5 && w.user.team === 1 && w.user.week.pts === 15 && w.user.week.net === 0, '단체전 5점');
   t = await ok('start', { token: A, mode: 'solo', stance: 'jodan' }, '대회');
   await ok('profile', { token: A, stance: 'nito' }, '대회 중 자세 바꾸기');
   now += 61e3;
@@ -215,16 +217,16 @@ async function rules() {
   now = mod.weekStart(mod.weekOf(now) + 1) + H;   // 다음 주 월요일 1시
   const U = {};
   for (const k of ['ra', 'rb', 'rc', 'rd', 're', 'rf']) U[k] = (await signup('rank_' + k, '순위' + k[1].toUpperCase(), { none: true })).token;
-  for (let i = 0; i < 3; i++) await win(U.rc, 'solo');          // C 15점 (개인전 3)
-  for (let i = 0; i < 5; i++) await win(U.rd, 'team');          // D 15점 (개인전 0) → C 아래
-  await win(U.re, 'solo'); await win(U.rf, 'solo');             // E·F 5점 — E가 먼저
-  await win(U.re, 'team'); await win(U.rf, 'team');             // E·F 8점 — 마지막 우승도 E가 먼저 → E 위
-  await win(U.ra, 'solo'); await win(U.ra, 'solo');             // A 10점
-  await win(U.rb, 'team');                                       // B 3점
+  for (let i = 0; i < 2; i++) await win(U.rc, 'solo');          // C 20점 (개인전 2)
+  for (let i = 0; i < 4; i++) await win(U.rd, 'team');          // D 20점 (개인전 0) → C 아래
+  await win(U.ra, 'solo'); await win(U.ra, 'team');             // A 15점 (개인전 1) — 15점에 가장 먼저 닿음
+  await win(U.re, 'solo'); await win(U.rf, 'solo');             // E·F 10점 — E가 먼저
+  await win(U.re, 'team'); await win(U.rf, 'team');             // E·F 15점 — 마지막 우승도 E가 먼저 → A, E, F 차례
+  await win(U.rb, 'team');                                       // B 5점
   let rk = await ok('rank', { token: U.rf }, '이번 주 순위');
   check(eq(rk.rows.map((r) => r.name), ['순위C', '순위D', '순위A', '순위E', '순위F', '순위B']), '순위 차례 ' + rk.rows.map((r) => r.name + r.pts).join(' '));
   check(rk.rows[4].mine && rk.me && rk.me.rank === 5 && rk.week === rk.current && rk.total === 6 && rk.start === mod.weekStart(rk.week), '내 줄 표시 ' + JSON.stringify(rk.me));
-  check(eq(rk.rows[0], { rank: 1, name: '순위C', dojo: '', area: '', dan: 2, solo: 3, team: 0, pts: 15, mine: false }), '줄 모양 ' + JSON.stringify(rk.rows[0]));
+  check(eq(rk.rows[0], { rank: 1, name: '순위C', dojo: '', area: '', dan: 2, solo: 2, team: 0, net: 0, pts: 20, mine: false }), '줄 모양 ' + JSON.stringify(rk.rows[0]));
   const lastWeek = rk.week;
   // 다음 주 — 지난주는 그때 이름·단, 이번 주는 비어 있음
   now = mod.weekStart(lastWeek + 1) + 60e3;
@@ -237,7 +239,7 @@ async function rules() {
   rk = await ok('rank', {}, '새 주 순위');
   check(rk.rows[0].name === '새이름C' && rk.rows[0].dan === 2 && rk.rows[0].solo === 1, '이번 주는 지금 이름·단 ' + JSON.stringify(rk.rows[0]));
   check((await ok('rank', { week: -5 }, '아주 옛날 주')).week === rk.first && (await ok('rank', { week: 1e9 }, '먼 앞날 주')).week === rk.current, '주 번호를 있는 범위로');
-  // 100위 밖 내 순위 — 105명이 같은 5점, 늦게 우승한 사람이 뒤
+  // 100위 밖 내 순위 — 105명이 같은 10점, 늦게 우승한 사람이 뒤
   now = mod.weekStart(rk.current + 1) + H;
   const many = [];
   for (let i = 0; i < 105; i++) many.push((await signup('many' + i, '많은' + i, { none: true })).token);
@@ -268,7 +270,7 @@ async function rules() {
   check(found.users.length === 6, '찾기 ' + found.users.length);
   const idC = found.users.find((u) => u.login === 'rank_rc').id, idA = found.users.find((u) => u.login === 'rank_ra').id;
   const uinfo = await ok('admin', { key: AK, op: 'user', id: idC }, '한 사람');
-  check(uinfo.user.login === 'rank_rc' && uinfo.wins.length === 4, '한 사람 우승 기록');
+  check(uinfo.user.login === 'rank_rc' && uinfo.wins.length === 3 && Array.isArray(uinfo.duels), '한 사람 우승 기록');
   t = await ok('start', { token: U.rc, mode: 'solo' }, '막기 전에 시작한 대회');
   await ok('admin', { key: AK, op: 'ban', id: idC }, '막기');
   rk = await ok('rank', { week: lastWeek }, '막은 뒤 순위');
@@ -351,6 +353,142 @@ async function rules() {
   await ok('rank', {}, '정리');   // 여기서 한 시간마다 하는 정리 (아직 안 풀림)
   now += 20 * 60e3;
   check((await ok('rank', { token: ex.token, week: wk }, '만료 뒤 랭킹')).me === null, '1년 넘게 안 쓴 로그인 표로 랭킹의 내 줄이 보임');
+  return 'ok';
+}
+
+/* ── 1-2 온라인 대전 (duel) — 같은 열쇠로 두 사람이 알린 결과가 맞으면 이긴 사람에게 1점 ── */
+async function duels() {
+  let now = Date.UTC(2026, 11, 15, 3, 0, 0);   // 2026-12-15(화) 12:00 한국 시간
+  const L = await attachLeague({ now: () => now, adminKey: 'test-admin-key', file: ':memory:' });
+  const { mod, league, db } = L;
+  const call = (action, body) => league.handle(action, body, { ip: freshIp() });
+  const ok = async (action, body, what) => {
+    const r = await call(action, body);
+    if (!check(r.status === 200, `${what}: ${r.status} ${JSON.stringify(r.body)}`)) throw new Error(what);
+    return r.body;
+  };
+  const bad = async (action, body, status, code, what) => {
+    const r = await call(action, body);
+    check(r.status === status && r.body.error === code, `${what}: ${r.status} ${r.body.error} (기대 ${status} ${code})`);
+    return r.body;
+  };
+  const signup = (login, name) => ok('signup', { login, pw: pwOf(login), name, dojo: { none: true }, stance: 'chudan' }, '가입 ' + login);
+  let kn = 0;
+  const newKey = () => 'Duel' + String(++kn).padStart(16, '0');   // 20자
+  const say = (u, k, won, what) => ok('duel', { token: u.token, key: k, won }, what);
+  const play = async (w, l, what) => { const k = newKey(); await say(l, k, false, what + ' — 진 쪽'); return say(w, k, true, what + ' — 이긴 쪽'); };   // 진 쪽이 먼저 알림
+  const weekOf = async (u) => (await ok('me', { token: u.token }, 'me')).user.week;
+  const AK = 'test-admin-key';
+
+  const G = vm.runInThisContext('({ LG_POINTS, LG_DUEL_DAY, LG_DUEL_PAIR })');
+  check(mod.POINTS.net === 1 && eq(G.LG_POINTS, mod.POINTS) && G.LG_DUEL_DAY === mod.DUEL_DAY && G.LG_DUEL_PAIR === mod.DUEL_PAIR, '게임과 서버의 온라인 점수·한도가 다름');
+  const P = await signup('duel_p', '피선수'), Q = await signup('duel_q', '큐선수'), R = await signup('duel_r', '알선수');
+  // 이긴 쪽이 먼저 알림 → 기다림 → 진 쪽이 알리면 정해짐 → 이긴 쪽이 다시 물으면 +1점
+  const k1 = newKey();
+  check((await say(P, k1, true, '이긴 쪽 먼저')).state === 'wait', '먼저 알린 쪽은 기다림');
+  check((await say(P, k1, true, '이긴 쪽 다시')).state === 'wait', '같은 사람이 다시 보내도 기다림');
+  let r = await say(Q, k1, false, '진 쪽');
+  check(r.state === 'ok' && r.pts === 0 && r.user.week.pts === 0, '진 쪽 답 ' + JSON.stringify(r));
+  r = await say(P, k1, true, '이긴 쪽 다시 물음');
+  check(r.state === 'ok' && r.pts === 1 && r.user.week.pts === 1 && r.user.week.net === 1 && r.user.week.rank === 1 && r.user.solo === 0 && r.user.dan === 1, '이긴 쪽 +1점 (단은 그대로) ' + JSON.stringify(r));
+  for (const [u, won] of [[P, true], [Q, false], [P, false], [Q, true]]) await say(u, k1, won, '정해진 뒤 다시 보냄');
+  check((await weekOf(P)).pts === 1 && (await weekOf(Q)).pts === 0, '다시 보내도 한 번만 셈 · 나중에 다른 결과를 보내도 그대로');
+  r = await say(R, k1, true, '셋째 사람');
+  check(r.state === 'ok' && r.pts === 0 && (await weekOf(R)).pts === 0 && db.one('SELECT b FROM duels WHERE key = ?', k1).b === Q.user.id, '셋째 사람은 끼지 못함 ' + JSON.stringify(r));
+  let rk = await ok('rank', { token: P.token }, '순위');
+  check(eq(rk.rows[0], { rank: 1, name: '피선수', dojo: '', area: '', dan: 1, solo: 0, team: 0, net: 1, pts: 1, mine: true }), '순위 줄 ' + JSON.stringify(rk.rows[0]));
+  // 결과가 서로 맞지 않으면 점수 없음
+  for (const [a, b, what] of [[true, true, '둘 다 이겼다'], [false, false, '둘 다 졌다']]) {
+    const k = newKey();
+    await say(P, k, a, what);
+    r = await say(Q, k, b, what);
+    check(r.state === 'no' && r.why === 'disagree' && /결과가 달라/.test(r.msg), what + ' ' + JSON.stringify(r));
+    check((await say(P, k, a, what + ' 다시')).why === 'disagree', what + ' — 먼저 알린 쪽도 까닭을 받음');
+  }
+  check((await weekOf(P)).pts === 1 && (await weekOf(Q)).pts === 0, '맞지 않은 시합에 점수를 줌');
+  // 잘못된 요청
+  for (const [b, what] of [[{ key: 'short', won: true }, '짧은 열쇠'], [{ key: 'x'.repeat(19) + '!', won: true }, '열쇠에 이상한 글자'], [{ key: newKey(), won: 'yes' }, '이김이 글자'],
+    [{ key: newKey() }, '이김 없음'], [{ key: [newKey()], won: true }, '열쇠가 배열'], [{ key: { toString: 1 }, won: true }, '열쇠가 객체']]) await bad('duel', Object.assign({ token: P.token }, b), 400, 'bad', what);
+  await bad('duel', { key: newKey(), won: true }, 401, 'session', '로그인 없이');
+  await bad('duel', { token: 'A'.repeat(32), key: newKey(), won: true }, 401, 'session', '없는 로그인 표');
+
+  // 하루 10점 — 상대 다섯 명에게 두 번씩 이기면 그날은 더 안 셈, 다음 날(한국 0시)부터 다시
+  const S = await signup('duel_s', '에스선수'), O = [];
+  for (let i = 0; i < 6; i++) O.push(await signup('duel_o' + i, '상대' + i));
+  for (let i = 0; i < 10; i++) { r = await play(S, O[i % 5], `하루 ${i + 1}번째`); check(r.state === 'ok' && r.pts === 1, `하루 ${i + 1}번째 승리 ` + JSON.stringify(r)); }
+  r = await play(S, O[5], '하루 11번째');
+  check(r.state === 'no' && r.why === 'day' && (await weekOf(S)).pts === 10, '하루 10점 넘음 ' + JSON.stringify(r));
+  now = mod.dayStart(now) + 864e5 + 60e3;   // 다음 날 0시 1분 (한국 시간)
+  r = await play(S, O[5], '다음 날');
+  check(r.state === 'ok' && r.pts === 1 && (await weekOf(S)).pts === 11, '다음 날은 다시 셈 ' + JSON.stringify(r));
+  // 같은 상대에게 이긴 것은 하루 5번까지 — 거꾸로(진 쪽이 이김)는 따로 셈
+  const T = await signup('duel_t', '티선수'), U = await signup('duel_u', '유선수');
+  for (let i = 0; i < 5; i++) check((await play(T, U, `같은 상대 ${i + 1}번째`)).pts === 1, `같은 상대 ${i + 1}번째`);
+  r = await play(T, U, '같은 상대 6번째');
+  check(r.state === 'no' && r.why === 'pair' && (await weekOf(T)).pts === 5, '같은 상대 6번째 ' + JSON.stringify(r));
+  r = await play(U, T, '거꾸로');
+  check(r.state === 'ok' && r.pts === 1, '거꾸로는 셈 ' + JSON.stringify(r));
+  // 두 알림이 한 시간 넘게 떨어짐
+  let k = newKey();
+  await say(R, k, true, '오래된 시합 먼저');
+  now += mod.DUEL_LIFE + 1000;
+  r = await say(Q, k, false, '오래된 시합 나중');
+  check(r.state === 'no' && r.why === 'old', '한 시간 넘음 ' + JSON.stringify(r));
+  // 막힌 계정이 끼면 점수 없음 (이긴 쪽·진 쪽 모두)
+  await ok('admin', { key: AK, op: 'ban', id: Q.user.id }, '막기');
+  r = await play(R, Q, '막힌 상대에게 이김');
+  check(r.state === 'no' && r.why === 'banned', '막힌 상대 ' + JSON.stringify(r));
+  r = await play(Q, R, '막힌 사람이 이김');
+  check(r.state === 'no' && r.why === 'banned', '막힌 사람이 이김 ' + JSON.stringify(r));
+  await ok('admin', { key: AK, op: 'unban', id: Q.user.id }, '풀기');
+  check((await play(R, Q, '푼 뒤')).pts === 1, '풀린 뒤에는 셈');
+  const ui = await ok('admin', { key: AK, op: 'user', id: T.user.id }, '관리 — 한 사람');
+  check(ui.duels.length === 7 && ui.duels.every((d) => d.a === T.user.id || d.b === T.user.id) && ui.wins.filter((w) => w.mode === 'net').length === 5, '관리에서 온라인 대전 보기 ' + JSON.stringify(ui.duels.length));
+  // 한 사람이 한 시간에 새로 알릴 수 있는 시합은 60개 — 먼저 알리든 나중에 알리든 (알린 시합을 다시 묻는 것은 셈하지 않음)
+  const X = await signup('duel_x', '엑스선수'), X2 = await signup('duel_x2', '엑스둘');
+  const xKey = newKey();
+  await say(X, xKey, true, '새 시합 1');
+  for (let i = 1; i < mod.DUEL_HOUR; i++) await say(X, newKey(), true, `새 시합 ${i + 1}`);
+  await bad('duel', { token: X.token, key: newKey(), won: true }, 429, 'rate', '한 시간 60개 넘음');
+  check((await say(X, xKey, true, '넘은 뒤 다시 묻기')).state === 'wait', '넘은 뒤에도 알린 시합은 다시 물을 수 있음');
+  const xLate = newKey();
+  await say(X2, xLate, false, '다른 사람이 먼저 알림');
+  await bad('duel', { token: X.token, key: xLate, won: true }, 429, 'rate', '나중에 알리는 시합도 60개에 셈');
+  check(L.db.one('SELECT b FROM duels WHERE key = ?', xLate).b === 0, '막힌 알림은 줄에 넣지 않음');
+  now += 3600e3 + 1;
+  check((await say(X, newKey(), true, '한 시간 뒤')).state === 'wait', '한 시간 뒤에는 다시');
+  // 나중에 알린 시합만 60개여도 새로 먼저 알리기가 막힘
+  const V = await signup('duel_v', '브이선수'), V2 = await signup('duel_v2', '브이둘');
+  for (let i = 0; i < mod.DUEL_HOUR; i++) { const kv = newKey(); await say(V2, kv, true, `브이둘 ${i + 1}`); await say(V, kv, false, `브이 나중 ${i + 1}`); }
+  await bad('duel', { token: V.token, key: newKey(), won: true }, 429, 'rate', '나중에 알린 시합 60개 뒤 먼저 알리기');
+  // 진 쪽이 알린 뒤 계정을 지움 → 이긴 쪽은 '상대가 지움'. 지운 사람 번호는 온라인 대전 줄에 남지 않음
+  const Y = await signup('duel_y', '와이선수'), Z = await signup('duel_z', '제트선수');
+  check((await play(Y, Z, '지우기 전 시합')).pts === 1, '지우기 전 시합');
+  k = newKey();
+  await say(Z, k, false, '지울 사람 알림');
+  const kOpen = newKey();
+  await say(Z, kOpen, true, '지울 사람이 먼저 이겼다고 알림');
+  await ok('delete', { token: Z.token, pw: pwOf('duel_z') }, '계정 지우기');
+  r = await say(Y, k, true, '상대가 지운 시합');
+  check(r.state === 'no' && r.why === 'gone', '상대가 계정을 지움 ' + JSON.stringify(r));
+  check((await say(Y, kOpen, false, '지운 사람이 연 시합')).why === 'gone', '지운 사람이 연 시합');
+  check(!db.one('SELECT key FROM duels WHERE a = ? OR b = ? OR winner = ? OR loser = ?', Z.user.id, Z.user.id, Z.user.id, Z.user.id), '지운 사람 번호가 온라인 대전 줄에 남음');
+  check((await weekOf(Y)).pts === 1, '지우기 전에 정해진 점수는 남음');
+  // 이틀 지난 줄은 치움
+  now += 3 * 864e5;
+  await ok('rank', {}, '치우기');
+  check(db.one('SELECT COUNT(*) AS n FROM duels').n === 0, '이틀 지난 온라인 대전 줄이 남음');
+  // 옛 점수(개인전 5·단체전 3)로 쌓인 우승을 새 점수로 — 저장소 판 번호를 보고 한 번만
+  db.run('DELETE FROM meta');
+  for (const [mode, pts] of [['solo', 5], ['team', 3], ['solo', 5]]) {
+    db.run('INSERT INTO wins (user_id, mode, pts, at, week, took, name, dojo, area, dan, stance) VALUES (?, ?, ?, ?, ?, 61000, ?, \'\', \'\', 1, \'chudan\')', P.user.id, mode, pts, now, mod.weekOf(now), '피선수');
+  }
+  new mod.League({ db, now: () => now });
+  const pts = (m) => db.all('SELECT pts FROM wins WHERE mode = ?', m).map((w) => w.pts);
+  check(pts('solo').every((p) => p === 10) && pts('team').every((p) => p === 5) && pts('net').every((p) => p === 1) && db.one("SELECT v FROM meta WHERE k = 'ver'").v === mod.DB_VER, '옛 점수 고치기 ' + JSON.stringify([pts('solo'), pts('team')]));
+  db.run("UPDATE wins SET pts = 7 WHERE mode = 'solo'");
+  new mod.League({ db, now: () => now });
+  check(pts('solo').every((p) => p === 7), '판 번호가 있으면 다시 고치지 않음');
   return 'ok';
 }
 
@@ -557,7 +695,7 @@ async function client() {
     Account.winTour(T);   // 두 번 불러도 한 번
     await until(() => Account.result && Account.result.state !== 'sending', 5000, '우승 기록');
     const res = Account.result;
-    check(res.state === 'ok' && eq(res.promoted, { from: 1, to: 2 }) && res.win.pts === 5 && Account.user.dan === 2 && Account.user.solo === 1 && !pendOf('tester_1'), '우승 기록 ' + JSON.stringify(res));
+    check(res.state === 'ok' && eq(res.promoted, { from: 1, to: 2 }) && res.win.pts === 10 && Account.user.dan === 2 && Account.user.solo === 1 && !pendOf('tester_1'), '우승 기록 ' + JSON.stringify(res));
     G.PhotoScene.next();
     check(scene() === G.RecordScene && !Game.tour, '시상식 다음은 우승 기록 화면');
     step(1);
@@ -571,6 +709,89 @@ async function client() {
     press(G.RankScene, 'back');
     check(scene() === G.ModeScene, '랭킹에서 종목으로');
     draw();
+    // 온라인 대전 — 두 사람 모두 로그인했으면 두 기기가 결과를 알리고, 맞으면 이긴 사람에게 1점 (상대 기기는 API로 흉내)
+    {
+      const NL = vm.runInThisContext('({ netLeague, netLeagueText, netVersusLine, netKey, Net, NET_KEY_RE, OnlineResultScene })');
+      const rival = (await L.league.handle('signup', { login: 'rival_1', pw: pwOf('rival_1'), name: '맞수', dojo: { none: true }, stance: 'chudan' }, { ip: '10.9.9.9' })).body;
+      const rivalSays = (key, won) => L.league.handle('duel', { token: rival.token, key, won }, { ip: '10.9.9.9' }).then((r) => r.body);
+      const k0 = NL.netKey();
+      check(NL.NET_KEY_RE.test(k0) && k0 !== NL.netKey(), '시합 열쇠 모양 ' + k0);
+      const w0 = Account.user.week.pts;
+      const result = (won) => ({ playerWon: won, draw: false, forfeited: false, playerPoints: won ? ['men', 'kote'] : [], oppPoints: won ? [] : ['men', 'kote'], encho: false });
+      NL.Net.opp = { name: '맞수', dojo: '', stance: 'chudan', dan: 1, acct: true };
+      check(/이기면 \+1점/.test(NL.netVersusLine()), '준비 화면 랭킹 줄 ' + NL.netVersusLine());
+      // 내가 이기고 먼저 알림 → 기다림 → 상대 기기가 진 것을 알림 → 다시 물어 +1점
+      const k1 = NL.netKey(), r1 = result(true);
+      r1.league = NL.netLeague(k1, r1);
+      await until(() => r1.league.state !== 'sending', 3000, '온라인 결과 알림');
+      check(r1.league.state === 'wait' && /기다리는/.test(NL.netLeagueText(r1).text), '먼저 알린 쪽은 기다림 ' + JSON.stringify(r1.league));
+      Game.go(NL.OnlineResultScene, r1);
+      draw();
+      check((await rivalSays(k1, false)).state === 'ok', '상대 기기(진 쪽) 알림');
+      await until(() => r1.league.state !== 'wait', 5000, '다시 묻기');
+      draw();
+      check(r1.league.state === 'ok' && r1.league.pts === 1 && Account.user.week.pts === w0 + 1 && Account.user.week.net === 1 && /랭킹 \+1점 · 이번 주/.test(NL.netLeagueText(r1).text),
+        '온라인 승리 +1점 ' + JSON.stringify(r1.league) + ' ' + NL.netLeagueText(r1).text);
+      // 상대 기기가 먼저 알렸으면 바로 정해짐 — 진 시합은 화면에 랭킹 줄이 없음
+      const k2 = NL.netKey(), r2 = result(false);
+      await rivalSays(k2, true);
+      r2.league = NL.netLeague(k2, r2);
+      await until(() => r2.league.state !== 'sending', 3000, '진 쪽 알림');
+      check(r2.league.state === 'ok' && r2.league.pts === 0 && NL.netLeagueText(r2).text === '' && Account.user.week.pts === w0 + 1, '진 시합 ' + JSON.stringify(r2.league));
+      // 두 기기 결과가 다르면 기록 안 함 — 까닭을 보여 줌
+      const k3 = NL.netKey(), r3 = result(true);
+      await rivalSays(k3, true);
+      r3.league = NL.netLeague(k3, r3);
+      await until(() => r3.league.state !== 'sending', 3000, '다른 결과 알림');
+      check(r3.league.state === 'no' && /결과가 달라/.test(NL.netLeagueText(r3).text) && Account.user.week.pts === w0 + 1, '두 기기 결과가 다름 ' + JSON.stringify(r3.league));
+      // 상대 기기의 결과가 끝내 안 오면 '오면 점수가 들어갑니다' — 나중에 오면 서버가 그대로 셈
+      Account.duelWaits = [10, 10];
+      const k4 = NL.netKey(), r4 = result(true);
+      r4.league = NL.netLeague(k4, r4);
+      await until(() => r4.league.state === 'later', 3000, '상대 결과가 안 옴');
+      check(/오면 점수가/.test(NL.netLeagueText(r4).text), '상대 결과가 안 옴 ' + NL.netLeagueText(r4).text);
+      check((await rivalSays(k4, false)).state === 'ok' && L.db.one("SELECT COUNT(*) AS n FROM wins w JOIN users u ON u.id = w.user_id WHERE u.login = 'tester_1' AND w.mode = 'net'").n === 2, '늦게 온 상대 결과로 셈');
+      // 다시 묻기도 요청 줄에 섬 — 앞 요청(자세 저장 등)이 끝나기 전에는 묻지 않음 (늦게 온 옛 내 정보가 새 값을 덮지 않게)
+      Account.duelWaits = [30, 30, 30, 30, 30, 30];
+      const k6 = NL.netKey(), r6 = result(true);
+      r6.league = NL.netLeague(k6, r6);
+      await until(() => r6.league.state === 'wait', 3000, '기다림');
+      let release = null;
+      Account.line(() => new Promise((res) => { release = res; }));
+      await until(() => release, 3000, '줄 막기');
+      await rivalSays(k6, false);
+      await sleep(250);
+      check(r6.league.state === 'wait', '줄이 막힌 동안은 다시 묻지 않음 ' + JSON.stringify(r6.league));
+      release();
+      await until(() => r6.league.state !== 'wait', 3000, '줄이 풀린 뒤 다시 묻기');
+      check(r6.league.state === 'ok' && r6.league.pts === 1, '줄이 풀리면 다시 물어 +1점 ' + JSON.stringify(r6.league));
+      // 기다리는 사이 연결이 끊기면 '확인하지 못함' — 상대 기기의 알림으로 점수는 들어갔을 수 있어 빨간 글('기록 안 됨')이 아님
+      const realWait = Account.retryWait, realUrl7 = global.leagueUrl;
+      Account.retryWait = 10;
+      const k7 = NL.netKey(), r7 = result(true);
+      r7.league = NL.netLeague(k7, r7);
+      await until(() => r7.league.state === 'wait', 3000, '기다림');
+      global.leagueUrl = () => 'http://127.0.0.1:1';
+      check((await rivalSays(k7, false)).state === 'ok', '상대 기기는 알림');
+      await until(() => r7.league.state !== 'wait', 8000, '끊긴 다시 묻기');
+      global.leagueUrl = realUrl7;
+      Account.retryWait = realWait;
+      const t7 = NL.netLeagueText(r7);
+      check(r7.league.state === 'unknown' && /확인하지 못했습니다/.test(t7.text) && t7.color !== vm.runInThisContext('COLORS.red'), '끊기면 확인하지 못함 ' + JSON.stringify(r7.league));
+      check(L.db.one("SELECT COUNT(*) AS n FROM wins w JOIN users u ON u.id = w.user_id WHERE u.login = 'tester_1' AND w.mode = 'net'").n === 4, '점수는 서버에 들어감');
+      Account.duelWaits = [1000, 2000, 3000, 5000, 8000, 12000];
+      // 상대가 손님 · 비김 · 열쇠 없음
+      NL.Net.opp.acct = false;
+      const r5 = result(true);
+      r5.league = NL.netLeague(NL.netKey(), r5);
+      check(r5.league.state === 'opp-guest' && /손님/.test(NL.netLeagueText(r5).text) && /손님/.test(NL.netVersusLine()), '상대가 손님 ' + JSON.stringify(r5.league));
+      NL.Net.opp.acct = true;
+      check(NL.netLeague(NL.netKey(), Object.assign(result(false), { draw: true })) === null && NL.netLeague('', result(true)) === null, '비김·열쇠 없음은 알리지 않음');
+      check(/로그인하면/.test(NL.netLeagueText({ playerWon: true, league: { state: 'guest' } }).text), '손님 승리 글');
+      NL.Net.opp = null;
+      Game.go(G.ModeScene);
+      draw();
+    }
     // 탈락 — 대회 표를 닫음
     G.ModeScene.choose('team');
     G.TitleScene.start();
@@ -900,7 +1121,7 @@ async function client() {
 
 module.exports = async function leagueTest() {
   const t0 = Date.now();
-  const parts = [['서버 규칙', rules], ['HTTP', httpLayer], ['Cloudflare 쪽', worker], ['게임 화면', client]];
+  const parts = [['서버 규칙', rules], ['온라인 대전', duels], ['HTTP', httpLayer], ['Cloudflare 쪽', worker], ['게임 화면', client]];
   for (const [name, fn] of parts) {
     const n0 = fails.length, t = Date.now();
     try { await fn(); } catch (e) { fails.push(name + ' 멈춤 — ' + (e && e.stack ? e.stack.split('\n').slice(0, 3).join(' / ') : e)); }
